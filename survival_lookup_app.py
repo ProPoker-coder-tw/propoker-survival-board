@@ -42,34 +42,37 @@ SUIT_STRIP_HTML = (
 st.markdown(
     """<style>
 .stApp {
-    background: radial-gradient(circle at 50% 0%, rgba(212, 175, 55, 0.14) 0%, rgba(26, 20, 16, 0.96) 38%, #0e0c0a 100%);
+    background: radial-gradient(circle at 50% 0%, rgba(212, 175, 55, 0.16) 0%, rgba(26, 20, 16, 0.97) 38%, #0d0b09 100%);
     color: #f5f5f4;
 }
 .brand-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    background: rgba(24, 19, 15, 0.94);
-    border: 1px solid rgba(212, 175, 55, 0.4);
-    border-radius: 14px;
-    padding: 12px 18px;
+    flex-wrap: wrap;
+    gap: 14px;
+    background: linear-gradient(135deg, rgba(34, 26, 19, 0.96), rgba(18, 14, 11, 0.98));
+    border: 1px solid rgba(212, 175, 55, 0.45);
+    border-radius: 16px;
+    padding: 14px 20px;
     margin-bottom: 14px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
 }
 .brand-logo-img {
-    height: 54px;
+    height: 78px;
+    max-width: 240px;
     width: auto;
     object-fit: contain;
     display: block;
+    filter: drop-shadow(0 2px 10px rgba(250, 204, 21, 0.18));
 }
 .brand-tag {
     background: rgba(234, 179, 8, 0.16);
     color: #facc15;
-    border: 1px solid rgba(234, 179, 8, 0.45);
+    border: 1px solid rgba(234, 179, 8, 0.5);
     border-radius: 999px;
-    padding: 5px 12px;
-    font-size: 0.78rem;
+    padding: 6px 14px;
+    font-size: 0.8rem;
     font-weight: 700;
     white-space: nowrap;
 }
@@ -129,10 +132,12 @@ st.markdown(
     height: 14px;
     color: #facc15;
 }
-div[data-testid="stTextInput"] label p {
-    color: #f5f5f4 !important;
-    font-weight: 600 !important;
-    font-size: 0.95rem !important;
+div[data-testid="stTextInput"] label,
+div[data-testid="stTextInput"] label p,
+div[data-testid="stTextInput"] label span {
+    color: #fafaf9 !important;
+    font-weight: 700 !important;
+    font-size: 0.96rem !important;
 }
 button[kind="primaryFormSubmit"] {
     background: linear-gradient(135deg, #d97706, #eab308) !important;
@@ -140,11 +145,33 @@ button[kind="primaryFormSubmit"] {
     font-weight: 800 !important;
     border: none !important;
 }
+.player-banner {
+    background: linear-gradient(135deg, rgba(54, 41, 16, 0.88), rgba(24, 19, 15, 0.96));
+    border: 1px solid rgba(250, 204, 21, 0.55);
+    border-radius: 12px;
+    padding: 12px 16px;
+    margin: 10px 0 12px 0;
+    color: #ffffff;
+    font-size: 0.95rem;
+}
+.player-submeta {
+    color: #fde68a;
+    font-size: 0.82rem;
+    margin-top: 4px;
+}
 .podium-wrap {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 10px;
     margin: 12px 0 16px 0;
+}
+@media (max-width: 600px) {
+    .brand-logo-img {
+        height: 64px;
+    }
+    .podium-wrap {
+        grid-template-columns: 1fr;
+    }
 }
 .podium-card {
     background: rgba(26, 21, 17, 0.94);
@@ -179,14 +206,16 @@ button[kind="primaryFormSubmit"] {
     color: #fde047;
 }
 div[data-testid="stMetric"] {
-    background: rgba(26, 21, 17, 0.92);
-    border: 1px solid rgba(212, 175, 55, 0.32);
+    background: rgba(26, 21, 17, 0.94);
+    border: 1px solid rgba(212, 175, 55, 0.35);
     border-radius: 12px;
     padding: 12px 14px;
 }
-div[data-testid="stMetricLabel"] p {
-    color: #e7e5e4 !important;
-    font-weight: 600 !important;
+div[data-testid="stMetricLabel"],
+div[data-testid="stMetricLabel"] p,
+div[data-testid="stMetricLabel"] span {
+    color: #f5f5f4 !important;
+    font-weight: 700 !important;
 }
 div[data-testid="stMetricValue"] {
     color: #facc15 !important;
@@ -270,9 +299,22 @@ def load_board() -> tuple[pd.DataFrame, str]:
 
 logo_b64 = get_logo_base64("logo.png")
 if logo_b64:
-    brand_left_html = f'<img src="data:image/png;base64,{logo_b64}" class="brand-logo-img" alt="PRO POKER 撲洛德州撲克競技俱樂部">'
+    brand_left_html = (
+        f'<div style="display:flex;align-items:center;gap:14px;">'
+        f'<img src="data:image/png;base64,{logo_b64}" class="brand-logo-img" alt="PRO POKER 撲洛德州撲克競技俱樂部">'
+        f'<div>'
+        f'<div style="font-size:1.05rem;font-weight:800;letter-spacing:0.08em;color:#ffffff;line-height:1.15;">PRO POKER</div>'
+        f'<div style="font-size:0.82rem;color:#e7e5e4;margin-top:2px;">撲洛德州撲克競技俱樂部</div>'
+        f'</div>'
+        f'</div>'
+    )
 else:
-    brand_left_html = '<div><div style="font-size:1.05rem;font-weight:800;color:#fff;">PRO POKER</div><div style="font-size:0.8rem;color:#e7e5e4;">撲洛德州撲克競技俱樂部</div></div>'
+    brand_left_html = (
+        '<div>'
+        '<div style="font-size:1.1rem;font-weight:800;letter-spacing:0.08em;color:#ffffff;">PRO POKER</div>'
+        '<div style="font-size:0.82rem;color:#e7e5e4;">撲洛德州撲克競技俱樂部</div>'
+        '</div>'
+    )
 
 header_html = (
     f'<div class="brand-header">'
@@ -322,7 +364,6 @@ if submitted or q_text:
 
         name_mask = pd.Series([False] * len(df_board), index=df_board.index)
         if q_name:
-            # 優先精準比對完整姓名，若無則做關鍵字包含比對
             exact_name_mask = df_board["_norm_name"] == q_name
             if exact_name_mask.any():
                 name_mask = exact_name_mask
@@ -346,8 +387,16 @@ if submitted or q_text:
                 ply_display = r.get("系統歸戶編號", "-")
                 raw_name_display = r.get("_raw_name", "選手")
                 masked_name_display = r.get("_masked_name", "選手")
+                hp_display = r.get("_hp_id") or "未綁定編號"
 
-                st.success(f"選手：**{raw_name_display}**（顯示名：`{masked_name_display}` ｜ 歸戶編號：`{ply_display}`）")
+                banner_html = (
+                    f'<div class="player-banner">'
+                    f'<div>♠️ 選手：<strong>{raw_name_display}</strong>（顯示名：<code>{masked_name_display}</code> ｜ 歸戶編號：<code>{ply_display}</code>）</div>'
+                    f'<div class="player-submeta">會員編號：{hp_display} ｜ 本輪已領手機：{phone_cnt} 台</div>'
+                    f'</div>'
+                )
+                st.markdown(banner_html, unsafe_allow_html=True)
+
                 c1, c2, c3 = st.columns(3)
                 c1.metric("🔥 本輪目前淨積分", f"{_fmt_num(net_pts)} 分")
                 c2.metric("🏆 目前排名", f"第 {rank_val} 名", f"共 {len(df_board)} 人")
