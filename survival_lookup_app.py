@@ -168,7 +168,8 @@ button[kind="primaryFormSubmit"] {
 }
 @media (max-width: 600px) {
     .brand-logo-img {
-        height: 64px;
+        height: 76px;
+        width: 76px;
     }
     .podium-wrap {
         grid-template-columns: 1fr;
@@ -302,13 +303,6 @@ logo_b64 = get_logo_base64("logo.png")
 if logo_b64:
     brand_left_html = (
         f'<img src="data:image/png;base64,{logo_b64}" class="brand-logo-img" alt="PRO POKER 撲洛德州撲克競技俱樂部">'
-    )
-else:
-    brand_left_html = (
-        '<div>'
-        '<div style="font-size:1.1rem;font-weight:800;letter-spacing:0.08em;color:#ffffff;">PRO POKER</div>'
-        '<div style="font-size:0.82rem;color:#e7e5e4;">撲洛德州撲克競技俱樂部</div>'
-        '</div>'
     )
 else:
     brand_left_html = (
