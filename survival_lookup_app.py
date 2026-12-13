@@ -1,10 +1,8 @@
 import base64
-import io
 import os
 import re
 import pandas as pd
 import streamlit as st
-from PIL import Image
 
 st.set_page_config(
     page_title="PRO POKER｜撲洛德州撲克競技俱樂部 - 絕地求生手機爭奪戰",
@@ -14,6 +12,8 @@ st.set_page_config(
 
 # ==============================================================================
 # 【設定區】
+# 1. 上線雲端版：若將雲端榜單放上 Google 試算表並公開共用，可將匯出 CSV 網址填入 GOOGLE_SHEET_CSV_URL
+# 2. 本機／同步測試版：若留空，會依序尋找 G 槽雲端同步檔或本機公告榜 CSV
 # ==============================================================================
 GOOGLE_SHEET_CSV_URL = ""
 LOCAL_CANDIDATE_FILES = [
@@ -26,26 +26,8 @@ LOCAL_CANDIDATE_FILES = [
 def get_logo_base64(img_path: str = "logo.png") -> str:
     if not os.path.exists(img_path):
         return ""
-    img = Image.open(img_path).convert("RGBA")
-    w, h = img.size
-    # 裁掉左上角文字，保留中央主 LOGO 區域
-    crop_box = (int(w * 0.25), int(h * 0.22), int(w * 0.75), int(h * 0.78))
-    cropped = img.crop(crop_box)
-    # 將深色背景轉為透明，保留白色與亮色 LOGO 線條
-    pixels = cropped.getdata()
-    new_pixels = []
-    for r, g, b, a in pixels:
-        if r < 65 and g < 65 and b < 65:
-            new_pixels.append((r, g, b, 0))
-        else:
-            new_pixels.append((r, g, b, a))
-    cropped.putdata(new_pixels)
-    bbox = cropped.getbbox()
-    if bbox:
-        cropped = cropped.crop(bbox)
-    buf = io.BytesIO()
-    cropped.save(buf, format="PNG")
-    return base64.b64encode(buf.getvalue()).decode("utf-8")
+    with open(img_path, "rb") as f:
+        return base64.b64encode(f.read()).decode("utf-8")
 
 
 SUIT_STRIP_HTML = (
@@ -233,6 +215,12 @@ def normalize_id(raw_val) -> str:
     return s.upper()
 
 
+def normalize_name_query(raw_val) -> str:
+    if raw_val is None or (isinstance(raw_val, float) and pd.isna(raw_val)):
+        return ""
+    return re.sub(r"\s+", "", str(raw_val).strip()).lower()
+
+
 def mask_name(name_val) -> str:
     s = str(name_val or "").strip()
     if not s or s.lower() in ("nan", "none"):
@@ -274,7 +262,9 @@ def load_board() -> tuple[pd.DataFrame, str]:
     df["_hp_id"] = df.get("HyperPoker ID", pd.Series([""] * len(df))).apply(normalize_id)
     df["_pf_id"] = df.get("Pokerfans ID", pd.Series([""] * len(df))).apply(normalize_id)
     df["_ply_id"] = df.get("系統歸戶編號", pd.Series([""] * len(df))).apply(normalize_id)
-    df["_masked_name"] = df.get("會員姓名", pd.Series(["選手"] * len(df))).apply(mask_name)
+    df["_raw_name"] = df.get("會員姓名", pd.Series(["選手"] * len(df))).fillna("選手").astype(str).str.strip()
+    df["_norm_name"] = df["_raw_name"].apply(normalize_name_query)
+    df["_masked_name"] = df["_raw_name"].apply(mask_name)
     return df, src
 
 
@@ -293,7 +283,7 @@ header_html = (
     f'<div class="hero-watermark">♠</div>'
     f'<h1 class="hero-title">絕地求生手機爭奪戰｜積分即時查詢</h1>'
     f'<p class="hero-sub">本輪淨積分＝上輪10%保留分＋本輪實得積分－本輪核銷扣分<br>'
-    f'輸入您的 HyperPoker ID、Pokerfans ID 或系統歸戶編號即可查詢目前排名與衝刺進度。</p>'
+    f'輸入您的會員編號（HyperPoker ID / Pokerfans ID / 歸戶編號）或「會員姓名」即可查詢目前排名與衝刺進度。</p>'
     f'{SUIT_STRIP_HTML}'
     f'</div>'
 )
@@ -309,41 +299,62 @@ if "榜單更新時間" in df_board.columns and df_board["榜單更新時間"].n
     st.caption(f"🕒 榜單資訊：{latest_str} ｜ 上榜選手：{len(df_board)} 人")
 
 with st.form("query_form", clear_on_submit=False):
-    raw_q = st.text_input("請輸入您的會員編號", placeholder="例如：439791 或 PLY008")
+    raw_q = st.text_input("請輸入您的會員編號或姓名", placeholder="例如：439791、PLY008 或 王陽明")
     submitted = st.form_submit_button("🔍 查詢我的積分", type="primary", width="stretch")
 
-q_id = normalize_id(raw_q)
-if submitted or q_id:
-    if not q_id:
-        st.error("請先輸入會員編號再查詢！")
+q_text = str(raw_q or "").strip()
+q_id = normalize_id(q_text)
+q_name = normalize_name_query(q_text)
+
+if submitted or q_text:
+    if not q_text:
+        st.error("請先輸入會員編號或姓名再查詢！")
     else:
-        mask = (
-            (df_board["_hp_id"] == q_id)
-            | (df_board["_pf_id"] == q_id)
-            | (df_board["_ply_id"] == q_id)
-        )
-        matched = df_board[mask]
-        if matched.empty and q_id.isdigit():
-            matched = df_board[df_board["_hp_id"].str.endswith(q_id) | df_board["_pf_id"].str.endswith(q_id)]
+        id_mask = pd.Series([False] * len(df_board), index=df_board.index)
+        if q_id:
+            id_mask = (
+                (df_board["_hp_id"] == q_id)
+                | (df_board["_pf_id"] == q_id)
+                | (df_board["_ply_id"] == q_id)
+            )
+            if not id_mask.any() and q_id.isdigit():
+                id_mask = df_board["_hp_id"].str.endswith(q_id) | df_board["_pf_id"].str.endswith(q_id)
+
+        name_mask = pd.Series([False] * len(df_board), index=df_board.index)
+        if q_name:
+            # 優先精準比對完整姓名，若無則做關鍵字包含比對
+            exact_name_mask = df_board["_norm_name"] == q_name
+            if exact_name_mask.any():
+                name_mask = exact_name_mask
+            else:
+                name_mask = df_board["_norm_name"].str.contains(re.escape(q_name), na=False)
+
+        matched = df_board[id_mask] if id_mask.any() else df_board[name_mask]
 
         if matched.empty:
-            st.warning(f"查無編號「{q_id}」的積分紀錄，請確認編號是否正確或於賽後結算完畢再查詢。")
+            st.warning(f"查無「{q_text}」的積分紀錄，請確認編號或姓名是否正確，或於賽後結算完畢再查詢。")
         else:
-            r = matched.iloc[0]
-            net_pts = float(r.get("本輪目前淨積分", 0))
-            season_pts = float(r.get("全季原始總積分", 0))
-            rank_val = int(r.get("目前排名", 0))
-            phone_cnt = int(r.get("本輪已領手機", 0))
-            status_tip = str(r.get("衝刺狀態提示", "") or "").strip()
+            if len(matched) > 1:
+                st.info(f"共找到 {len(matched)} 筆符合「{q_text}」的紀錄，以下為您逐筆顯示：")
 
-            st.success(f"選手：**{r['_masked_name']}**（歸戶編號：`{r.get('系統歸戶編號', '-')}`）")
-            c1, c2, c3 = st.columns(3)
-            c1.metric("🔥 本輪目前淨積分", f"{_fmt_num(net_pts)} 分")
-            c2.metric("🏆 目前排名", f"第 {rank_val} 名", f"共 {len(df_board)} 人")
-            c3.metric("🌟 全季原始總積分", f"{_fmt_num(season_pts)} 分")
+            for _, r in matched.iterrows():
+                net_pts = float(r.get("本輪目前淨積分", 0))
+                season_pts = float(r.get("全季原始總積分", 0))
+                rank_val = int(r.get("目前排名", 0))
+                phone_cnt = int(r.get("本輪已領手機", 0))
+                status_tip = str(r.get("衝刺狀態提示", "") or "").strip()
+                ply_display = r.get("系統歸戶編號", "-")
+                raw_name_display = r.get("_raw_name", "選手")
+                masked_name_display = r.get("_masked_name", "選手")
 
-            if status_tip:
-                st.info(f"📌 衝刺狀態：**{status_tip}**（本輪已領手機：{phone_cnt} 台）")
+                st.success(f"選手：**{raw_name_display}**（顯示名：`{masked_name_display}` ｜ 歸戶編號：`{ply_display}`）")
+                c1, c2, c3 = st.columns(3)
+                c1.metric("🔥 本輪目前淨積分", f"{_fmt_num(net_pts)} 分")
+                c2.metric("🏆 目前排名", f"第 {rank_val} 名", f"共 {len(df_board)} 人")
+                c3.metric("🌟 全季原始總積分", f"{_fmt_num(season_pts)} 分")
+
+                if status_tip:
+                    st.info(f"📌 衝刺狀態：**{status_tip}**（本輪已領手機：{phone_cnt} 台）")
 
 with st.expander("🏆 查看目前前 10 名排行榜（點擊展開）", expanded=False):
     top3_rows = df_board.head(3)
