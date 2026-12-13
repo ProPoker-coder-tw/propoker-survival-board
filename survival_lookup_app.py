@@ -59,12 +59,13 @@ st.markdown(
     box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
 }
 .brand-logo-img {
-    height: 78px;
-    max-width: 240px;
-    width: auto;
-    object-fit: contain;
+    height: 96px;
+    width: 96px;
+    border-radius: 12px;
+    object-fit: cover;
     display: block;
-    filter: drop-shadow(0 2px 10px rgba(250, 204, 21, 0.18));
+    border: 1px solid rgba(212, 175, 55, 0.35);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
 .brand-tag {
     background: rgba(234, 179, 8, 0.16);
@@ -300,13 +301,14 @@ def load_board() -> tuple[pd.DataFrame, str]:
 logo_b64 = get_logo_base64("logo.png")
 if logo_b64:
     brand_left_html = (
-        f'<div style="display:flex;align-items:center;gap:14px;">'
         f'<img src="data:image/png;base64,{logo_b64}" class="brand-logo-img" alt="PRO POKER 撲洛德州撲克競技俱樂部">'
-        f'<div>'
-        f'<div style="font-size:1.05rem;font-weight:800;letter-spacing:0.08em;color:#ffffff;line-height:1.15;">PRO POKER</div>'
-        f'<div style="font-size:0.82rem;color:#e7e5e4;margin-top:2px;">撲洛德州撲克競技俱樂部</div>'
-        f'</div>'
-        f'</div>'
+    )
+else:
+    brand_left_html = (
+        '<div>'
+        '<div style="font-size:1.1rem;font-weight:800;letter-spacing:0.08em;color:#ffffff;">PRO POKER</div>'
+        '<div style="font-size:0.82rem;color:#e7e5e4;">撲洛德州撲克競技俱樂部</div>'
+        '</div>'
     )
 else:
     brand_left_html = (
