@@ -1,7 +1,10 @@
+import base64
+import io
 import os
 import re
 import pandas as pd
 import streamlit as st
+from PIL import Image
 
 st.set_page_config(
     page_title="PRO POKER｜撲洛德州撲克競技俱樂部 - 絕地求生手機爭奪戰",
@@ -11,8 +14,6 @@ st.set_page_config(
 
 # ==============================================================================
 # 【設定區】
-# 1. 上線雲端版：若將雲端榜單放上 Google 試算表並公開共用，可將匯出 CSV 網址填入 GOOGLE_SHEET_CSV_URL
-# 2. 本機／同步測試版：若留空，會依序尋找 G 槽雲端同步檔或本機公告榜 CSV
 # ==============================================================================
 GOOGLE_SHEET_CSV_URL = ""
 LOCAL_CANDIDATE_FILES = [
@@ -20,13 +21,32 @@ LOCAL_CANDIDATE_FILES = [
     "絕地求生_每日公告排行榜.csv",
 ]
 
-PP_LOGO_SVG = (
-    '<svg width="44" height="44" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">'
-    '<path d="M50 8L85 45C92 52.5 92 64.5 84 71.5C77.5 77 68.5 76.5 62.5 70.5L56 64V52C56 46.5 51.5 42 46 42H41V32H50C55.5 32 60 27.5 60 22V18.5L50 8Z" fill="#F5F5F4"/>'
-    '<path d="M50 8L15 45C8 52.5 8 64.5 16 71.5C22.5 77 31.5 76.5 37.5 70.5L54 54C57.5 50.5 57.5 44.5 54 41L43 30L33 40L41 48L26 63C23.5 65.5 19.5 65.5 17 63C14.5 60.5 14.5 56.5 17 54L50 19L50 8Z" fill="#EAB308"/>'
-    '<path d="M50 74L34 92H66L50 74Z" fill="#F5F5F4"/>'
-    '</svg>'
-)
+
+@st.cache_data
+def get_logo_base64(img_path: str = "logo.png") -> str:
+    if not os.path.exists(img_path):
+        return ""
+    img = Image.open(img_path).convert("RGBA")
+    w, h = img.size
+    # 裁掉左上角文字，保留中央主 LOGO 區域
+    crop_box = (int(w * 0.25), int(h * 0.22), int(w * 0.75), int(h * 0.78))
+    cropped = img.crop(crop_box)
+    # 將深色背景轉為透明，保留白色與亮色 LOGO 線條
+    pixels = cropped.getdata()
+    new_pixels = []
+    for r, g, b, a in pixels:
+        if r < 65 and g < 65 and b < 65:
+            new_pixels.append((r, g, b, 0))
+        else:
+            new_pixels.append((r, g, b, a))
+    cropped.putdata(new_pixels)
+    bbox = cropped.getbbox()
+    if bbox:
+        cropped = cropped.crop(bbox)
+    buf = io.BytesIO()
+    cropped.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("utf-8")
+
 
 SUIT_STRIP_HTML = (
     '<div class="suit-strip">'
@@ -51,35 +71,23 @@ st.markdown(
     background: rgba(24, 19, 15, 0.94);
     border: 1px solid rgba(212, 175, 55, 0.4);
     border-radius: 14px;
-    padding: 12px 16px;
+    padding: 12px 18px;
     margin-bottom: 14px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
-.brand-left {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-}
-.brand-en {
-    font-size: 1.05rem;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    color: #ffffff;
-    line-height: 1.15;
-}
-.brand-zh {
-    font-size: 0.8rem;
-    color: #e7e5e4;
-    letter-spacing: 0.04em;
-    margin-top: 2px;
+.brand-logo-img {
+    height: 54px;
+    width: auto;
+    object-fit: contain;
+    display: block;
 }
 .brand-tag {
     background: rgba(234, 179, 8, 0.16);
     color: #facc15;
     border: 1px solid rgba(234, 179, 8, 0.45);
     border-radius: 999px;
-    padding: 4px 11px;
-    font-size: 0.76rem;
+    padding: 5px 12px;
+    font-size: 0.78rem;
     font-weight: 700;
     white-space: nowrap;
 }
@@ -270,11 +278,15 @@ def load_board() -> tuple[pd.DataFrame, str]:
     return df, src
 
 
+logo_b64 = get_logo_base64("logo.png")
+if logo_b64:
+    brand_left_html = f'<img src="data:image/png;base64,{logo_b64}" class="brand-logo-img" alt="PRO POKER 撲洛德州撲克競技俱樂部">'
+else:
+    brand_left_html = '<div><div style="font-size:1.05rem;font-weight:800;color:#fff;">PRO POKER</div><div style="font-size:0.8rem;color:#e7e5e4;">撲洛德州撲克競技俱樂部</div></div>'
+
 header_html = (
     f'<div class="brand-header">'
-    f'<div class="brand-left">{PP_LOGO_SVG}'
-    f'<div><div class="brand-en">PRO POKER</div><div class="brand-zh">撲洛德州撲克競技俱樂部</div></div>'
-    f'</div>'
+    f'{brand_left_html}'
     f'<div class="brand-tag">♠️ 限時錦標賽專屬活動</div>'
     f'</div>'
     f'<div class="hero-card">'
