@@ -1,4 +1,5 @@
 import base64
+import html
 import os
 import re
 import pandas as pd
@@ -42,38 +43,34 @@ SUIT_STRIP_HTML = (
 st.markdown(
     """<style>
 .stApp {
-    background: radial-gradient(circle at 50% 0%, rgba(212, 175, 55, 0.16) 0%, rgba(26, 20, 16, 0.97) 38%, #0d0b09 100%);
+    background: radial-gradient(circle at 50% 0%, rgba(212, 175, 55, 0.14) 0%, rgba(26, 20, 16, 0.96) 38%, #0e0c0a 100%);
     color: #f5f5f4;
 }
 .brand-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 14px;
-    background: linear-gradient(135deg, rgba(34, 26, 19, 0.96), rgba(18, 14, 11, 0.98));
-    border: 1px solid rgba(212, 175, 55, 0.45);
-    border-radius: 16px;
-    padding: 14px 20px;
+    gap: 12px;
+    background: rgba(24, 19, 15, 0.94);
+    border: 1px solid rgba(212, 175, 55, 0.4);
+    border-radius: 14px;
+    padding: 12px 18px;
     margin-bottom: 14px;
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 .brand-logo-img {
-    height: 96px;
-    width: 96px;
-    border-radius: 12px;
-    object-fit: cover;
+    height: 54px;
+    width: auto;
+    object-fit: contain;
     display: block;
-    border: 1px solid rgba(212, 175, 55, 0.35);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
 .brand-tag {
     background: rgba(234, 179, 8, 0.16);
     color: #facc15;
-    border: 1px solid rgba(234, 179, 8, 0.5);
+    border: 1px solid rgba(234, 179, 8, 0.45);
     border-radius: 999px;
-    padding: 6px 14px;
-    font-size: 0.8rem;
+    padding: 5px 12px;
+    font-size: 0.78rem;
     font-weight: 700;
     white-space: nowrap;
 }
@@ -133,12 +130,10 @@ st.markdown(
     height: 14px;
     color: #facc15;
 }
-div[data-testid="stTextInput"] label,
-div[data-testid="stTextInput"] label p,
-div[data-testid="stTextInput"] label span {
-    color: #fafaf9 !important;
-    font-weight: 700 !important;
-    font-size: 0.96rem !important;
+div[data-testid="stTextInput"] label p {
+    color: #f5f5f4 !important;
+    font-weight: 600 !important;
+    font-size: 0.95rem !important;
 }
 button[kind="primaryFormSubmit"] {
     background: linear-gradient(135deg, #d97706, #eab308) !important;
@@ -146,34 +141,11 @@ button[kind="primaryFormSubmit"] {
     font-weight: 800 !important;
     border: none !important;
 }
-.player-banner {
-    background: linear-gradient(135deg, rgba(54, 41, 16, 0.88), rgba(24, 19, 15, 0.96));
-    border: 1px solid rgba(250, 204, 21, 0.55);
-    border-radius: 12px;
-    padding: 12px 16px;
-    margin: 10px 0 12px 0;
-    color: #ffffff;
-    font-size: 0.95rem;
-}
-.player-submeta {
-    color: #fde68a;
-    font-size: 0.82rem;
-    margin-top: 4px;
-}
 .podium-wrap {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 10px;
     margin: 12px 0 16px 0;
-}
-@media (max-width: 600px) {
-    .brand-logo-img {
-        height: 76px;
-        width: 76px;
-    }
-    .podium-wrap {
-        grid-template-columns: 1fr;
-    }
 }
 .podium-card {
     background: rgba(26, 21, 17, 0.94);
@@ -207,17 +179,63 @@ button[kind="primaryFormSubmit"] {
     font-weight: 800;
     color: #fde047;
 }
-div[data-testid="stMetric"] {
-    background: rgba(26, 21, 17, 0.94);
+.pp-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border-radius: 12px;
     border: 1px solid rgba(212, 175, 55, 0.35);
+    background: linear-gradient(180deg, rgba(32, 25, 19, 0.96), rgba(16, 13, 11, 0.98));
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+.pp-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.88rem;
+    color: #f5f5f4;
+}
+.pp-table th {
+    background: rgba(212, 175, 55, 0.16);
+    color: #fde047;
+    font-weight: 700;
+    padding: 10px 8px;
+    text-align: center;
+    border-bottom: 1px solid rgba(212, 175, 55, 0.35);
+    white-space: nowrap;
+}
+.pp-table td {
+    padding: 9px 8px;
+    text-align: center;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    white-space: nowrap;
+}
+.pp-table tr:nth-child(even) td {
+    background: rgba(255, 255, 255, 0.025);
+}
+.pp-table tr.top-row td:first-child {
+    color: #facc15;
+    font-weight: 800;
+}
+.pp-table td.games-col {
+    color: #e7e5e4;
+    font-weight: 600;
+}
+.pp-table td.pts-col {
+    color: #facc15;
+    font-weight: 800;
+}
+.pp-table td.tip-col {
+    text-align: left;
+    color: #e7e5e4;
+}
+div[data-testid="stMetric"] {
+    background: rgba(26, 21, 17, 0.92);
+    border: 1px solid rgba(212, 175, 55, 0.32);
     border-radius: 12px;
     padding: 12px 14px;
 }
-div[data-testid="stMetricLabel"],
-div[data-testid="stMetricLabel"] p,
-div[data-testid="stMetricLabel"] span {
-    color: #f5f5f4 !important;
-    font-weight: 700 !important;
+div[data-testid="stMetricLabel"] p {
+    color: #e7e5e4 !important;
+    font-weight: 600 !important;
 }
 div[data-testid="stMetricValue"] {
     color: #facc15 !important;
@@ -286,7 +304,17 @@ def load_board() -> tuple[pd.DataFrame, str]:
     if df.empty:
         return pd.DataFrame(), "尚未找到榜單檔案"
 
-    for col in ("目前排名", "上輪10%保留分", "本輪實得積分", "本輪核銷扣分", "本輪目前淨積分", "全季原始總積分", "本輪已領手機"):
+    for col in (
+        "目前排名",
+        "本輪參賽場次",
+        "三輪參賽場次",
+        "上輪10%保留分",
+        "本輪實得積分",
+        "本輪核銷扣分",
+        "本輪目前淨積分",
+        "全季原始總積分",
+        "本輪已領手機",
+    ):
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
 
@@ -302,14 +330,13 @@ def load_board() -> tuple[pd.DataFrame, str]:
 logo_b64 = get_logo_base64("logo.png")
 if logo_b64:
     brand_left_html = (
-        f'<img src="data:image/png;base64,{logo_b64}" class="brand-logo-img" alt="PRO POKER 撲洛德州撲克競技俱樂部">'
+        f'<img src="data:image/png;base64,{logo_b64}" '
+        f'class="brand-logo-img" alt="PRO POKER 撲洛德州撲克競技俱樂部">'
     )
 else:
     brand_left_html = (
-        '<div>'
-        '<div style="font-size:1.1rem;font-weight:800;letter-spacing:0.08em;color:#ffffff;">PRO POKER</div>'
-        '<div style="font-size:0.82rem;color:#e7e5e4;">撲洛德州撲克競技俱樂部</div>'
-        '</div>'
+        '<div><div style="font-size:1.05rem;font-weight:800;color:#fff;">PRO POKER</div>'
+        '<div style="font-size:0.8rem;color:#e7e5e4;">撲洛德州撲克競技俱樂部</div></div>'
     )
 
 header_html = (
@@ -379,20 +406,16 @@ if submitted or q_text:
                 season_pts = float(r.get("全季原始總積分", 0))
                 rank_val = int(r.get("目前排名", 0))
                 phone_cnt = int(r.get("本輪已領手機", 0))
+                round_games = int(r.get("本輪參賽場次", 0))
+                season_games = int(r.get("三輪參賽場次", 0))
                 status_tip = str(r.get("衝刺狀態提示", "") or "").strip()
-                ply_display = r.get("系統歸戶編號", "-")
                 raw_name_display = r.get("_raw_name", "選手")
                 masked_name_display = r.get("_masked_name", "選手")
-                hp_display = r.get("_hp_id") or "未綁定編號"
 
-                banner_html = (
-                    f'<div class="player-banner">'
-                    f'<div>♠️ 選手：<strong>{raw_name_display}</strong>（顯示名：<code>{masked_name_display}</code> ｜ 歸戶編號：<code>{ply_display}</code>）</div>'
-                    f'<div class="player-submeta">會員編號：{hp_display} ｜ 本輪已領手機：{phone_cnt} 台</div>'
-                    f'</div>'
+                st.success(
+                    f"選手：**{raw_name_display}**（顯示名：`{masked_name_display}` ｜ "
+                    f"本輪參賽 **{round_games}** 場｜三輪累計 **{season_games}** 場）"
                 )
-                st.markdown(banner_html, unsafe_allow_html=True)
-
                 c1, c2, c3 = st.columns(3)
                 c1.metric("🔥 本輪目前淨積分", f"{_fmt_num(net_pts)} 分")
                 c2.metric("🏆 目前排名", f"第 {rank_val} 名", f"共 {len(df_board)} 人")
@@ -409,14 +432,41 @@ with st.expander("🏆 查看目前前 10 名排行榜（點擊展開）", expan
         r3 = top3_rows.iloc[2]
         podium_html = (
             f'<div class="podium-wrap">'
-            f'<div class="podium-card"><div class="podium-rank">♦️ No. 2</div><div class="podium-name">{r2["_masked_name"]}</div><div class="podium-pts">{_fmt_num(r2.get("本輪目前淨積分", 0))} 分</div></div>'
-            f'<div class="podium-card rank-1"><div class="podium-rank">♠️ No. 1</div><div class="podium-name">{r1["_masked_name"]}</div><div class="podium-pts">{_fmt_num(r1.get("本輪目前淨積分", 0))} 分</div></div>'
-            f'<div class="podium-card"><div class="podium-rank">♣️ No. 3</div><div class="podium-name">{r3["_masked_name"]}</div><div class="podium-pts">{_fmt_num(r3.get("本輪目前淨積分", 0))} 分</div></div>'
+            f'<div class="podium-card"><div class="podium-rank">♦️ No. 2</div>'
+            f'<div class="podium-name">{html.escape(str(r2["_masked_name"]))}</div>'
+            f'<div class="podium-pts">{_fmt_num(r2.get("本輪目前淨積分", 0))} 分</div></div>'
+            f'<div class="podium-card rank-1"><div class="podium-rank">♠️ No. 1</div>'
+            f'<div class="podium-name">{html.escape(str(r1["_masked_name"]))}</div>'
+            f'<div class="podium-pts">{_fmt_num(r1.get("本輪目前淨積分", 0))} 分</div></div>'
+            f'<div class="podium-card"><div class="podium-rank">♣️ No. 3</div>'
+            f'<div class="podium-name">{html.escape(str(r3["_masked_name"]))}</div>'
+            f'<div class="podium-pts">{_fmt_num(r3.get("本輪目前淨積分", 0))} 分</div></div>'
             f'</div>'
         )
         st.markdown(podium_html, unsafe_allow_html=True)
-    show_cols = [c for c in ["目前排名", "系統歸戶編號", "_masked_name", "本輪目前淨積分", "全季原始總積分", "衝刺狀態提示"] if c in df_board.columns]
-    top10 = df_board.head(10)[show_cols].rename(columns={"_masked_name": "會員姓名"})
-    st.dataframe(top10, width="stretch", hide_index=True)
+
+    rows_html = []
+    for _, tr in df_board.head(10).iterrows():
+        rk = int(tr.get("目前排名", 0))
+        r_cnt = int(tr.get("本輪參賽場次", 0))
+        s_cnt = int(tr.get("三輪參賽場次", 0))
+        row_cls = ' class="top-row"' if rk <= 3 else ""
+        rows_html.append(
+            f"<tr{row_cls}>"
+            f"<td>{rk}</td>"
+            f"<td class='games-col'>{r_cnt} / {s_cnt} 場</td>"
+            f"<td>{html.escape(str(tr['_masked_name']))}</td>"
+            f"<td class='pts-col'>{_fmt_num(tr.get('本輪目前淨積分', 0))}</td>"
+            f"<td>{_fmt_num(tr.get('全季原始總積分', 0))}</td>"
+            f"<td class='tip-col'>{html.escape(str(tr.get('衝刺狀態提示', '') or ''))}</td>"
+            f"</tr>"
+        )
+
+    table_html = (
+        '<div class="pp-table-wrap"><table class="pp-table"><thead><tr>'
+        '<th>排名</th><th>本輪/三輪場次</th><th>會員姓名</th><th>本輪淨積分</th><th>全季總積分</th><th>衝刺狀態</th>'
+        '</tr></thead><tbody>' + "".join(rows_html) + '</tbody></table></div>'
+    )
+    st.markdown(table_html, unsafe_allow_html=True)
 
 st.markdown('<div class="pp-footer">♠️ ♦️ ♣️ ♥️ PRO POKER 撲洛德州撲克競技俱樂部</div>', unsafe_allow_html=True)
