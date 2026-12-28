@@ -1,25 +1,25 @@
 import argparse
 import json
 import re
+import shutil
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
 import openpyxl
 import pandas as pd
 
-# ==============================================================================
-# 1. 三輪賽制設定（2026/12/10 起，每輪 40 天；首輪 1.33，次輪/三輪 1.50）
-# ==============================================================================
 SEASON_START = datetime.strptime("2026-12-10", "%Y-%m-%d").date()
 
-def build_rounds(start_date=SEASON_START) -> List[dict]:
+
+def build_rounds() -> List[dict]:
     specs = [
         (1, "首輪", 1.33, 2),
         (2, "次輪", 1.50, 3),
         (3, "三輪", 1.50, 4),
     ]
     rounds = []
-    cur = start_date
+    cur = SEASON_START
     for rid, name, mult, phones in specs:
         end = cur + timedelta(days=39)
         rounds.append({
@@ -32,6 +32,7 @@ def build_rounds(start_date=SEASON_START) -> List[dict]:
         })
         cur = end + timedelta(days=1)
     return rounds
+
 
 ROUNDS = build_rounds()
 CARRYOVER_THRESHOLD = 50.0
@@ -50,36 +51,142 @@ def normalize_id(val) -> str:
     return s.upper()
 
 
-def get_round_for_date(date_str: str) -> Optional[dict]:
-    for r in ROUNDS:
-        if r["start_date"] <= date_str <= r["end_date"]:
-            return r
-    return None
+def to_biz_date(dt_str: str) -> str:
+    dt = pd.to_datetime(dt_str, errors="coerce")
+    if pd.isna(dt):
+        return ""
+    # 00:00 ~ 05:59 歸入前一日營業日
+    if dt.hour < 6:
+        dt = dt - timedelta(days=1)
+    return dt.strftime("%Y-%m-%d")
 
 
-def ensure_ending_chips_schema(folder: Path) -> pd.DataFrame:
-    """確保 ending_chips.csv 保留既有資料並具備 手動加分、加分原因 欄位"""
-    path = folder / "ending_chips.csv"
-    if not path.exists():
-        return pd.DataFrame()
-    df = pd.read_csv(path, encoding="utf-8-sig")
-    if "手動加分" not in df.columns:
-        pos = df.columns.get_loc("實際結束計分牌") + 1 if "實際結束計分牌" in df.columns else len(df.columns)
-        df.insert(pos, "手動加分", "")
-    if "加分原因" not in df.columns:
-        pos = df.columns.get_loc("手動加分") + 1 if "手動加分" in df.columns else len(df.columns)
-        df.insert(pos, "加分原因", "")
-    df.to_csv(path, index=False, encoding="utf-8-sig")
-    return df
+def event_threshold(ev_name: str, mult: float) -> int:
+    s = str(ev_name or "").strip()
+    if s.startswith("1200") or s.startswith("3400"):
+        start_chips = 30000
+    elif s.startswith("6600"):
+        start_chips = 60000
+    else:
+        start_chips = 100000
+    return int(round(start_chips * mult))
+
+
+def sync_ending_chips_from_records(folder: Path) -> pd.DataFrame:
+    chips_path = folder / "ending_chips.csv"
+    cols = [
+        "所屬營業日", "賽事日期時間", "賽事名稱", "會員編號", "會員姓名",
+        "實際結束計分牌", "手動加分", "加分原因", "當輪達標門檻",
+        "基本獎金", "獎金反推預估碼", "系統初篩建議",
+    ]
+
+    existing_df = pd.DataFrame(columns=cols)
+    saved_map = {}
+    existing_keys = set()
+
+    if chips_path.exists():
+        existing_df = pd.read_csv(chips_path, encoding="utf-8-sig")
+        for c in cols:
+            if c not in existing_df.columns:
+                existing_df[c] = ""
+        for _, r in existing_df.iterrows():
+            biz = str(r.get("所屬營業日", "")).strip()[:10]
+            ev = str(r.get("賽事名稱", "")).strip()
+            mid = normalize_id(r.get("會員編號", ""))
+            pname = str(r.get("會員姓名", "")).strip()
+            key4 = (biz, ev, mid, pname)
+            existing_keys.add(key4)
+            saved_map[key4] = (
+                r.get("實際結束計分牌", ""),
+                r.get("手動加分", ""),
+                r.get("加分原因", ""),
+            )
+
+    rec_files = sorted(folder.glob("member-tournament-records_*.csv"))
+    new_rows = []
+    seen_rec = set()
+
+    for f in rec_files:
+        try:
+            df = pd.read_csv(f, encoding="utf-8-sig")
+        except Exception:
+            df = pd.read_csv(f, encoding="cp950", errors="ignore")
+        if df.empty:
+            continue
+
+        for _, r in df.iterrows():
+            entry_type = str(r.get("入桌類型", "")).strip()
+            if entry_type and entry_type != "初始報名":
+                continue
+            dt_raw = str(r.get("賽事日期時間", "")).strip()
+            biz = to_biz_date(dt_raw)
+            ev = str(r.get("賽事名稱", "")).strip()
+            mid = normalize_id(r.get("會員編號", ""))
+            pname = str(r.get("會員姓名", "")).strip()
+            if not biz or not ev or not pname:
+                continue
+
+            key4 = (biz, ev, mid, pname)
+            if key4 in existing_keys or key4 in seen_rec:
+                continue
+            seen_rec.add(key4)
+
+            r_cfg = next((x for x in ROUNDS if x["start_date"] <= biz <= x["end_date"]), ROUNDS[0])
+            prize = float(pd.to_numeric(r.get("獲獎金額", 0), errors="coerce") or 0)
+            new_rows.append({
+                "所屬營業日": biz,
+                "賽事日期時間": dt_raw,
+                "賽事名稱": ev,
+                "會員編號": mid,
+                "會員姓名": pname,
+                "實際結束計分牌": "",
+                "手動加分": "",
+                "加分原因": "",
+                "當輪達標門檻": event_threshold(ev, r_cfg["multiplier"]),
+                "基本獎金": int(prize) if prize % 1 == 0 else prize,
+                "獎金反推預估碼": "",
+                "系統初篩建議": "待填結束碼",
+            })
+
+    if new_rows:
+        print(f"[補齊] 新增 {len(new_rows)} 筆初始報名場次至 ending_chips.csv")
+        out_df = pd.concat([existing_df[cols], pd.DataFrame(new_rows)], ignore_index=True)
+    else:
+        print("[同步] ending_chips.csv 已包含所有初始報名場次，無缺漏。")
+        out_df = existing_df[cols].copy()
+
+    # 確保既有填寫不遺失
+    for idx, r in out_df.iterrows():
+        key4 = (
+            str(r.get("所屬營業日", "")).strip()[:10],
+            str(r.get("賽事名稱", "")).strip(),
+            normalize_id(r.get("會員編號", "")),
+            str(r.get("會員姓名", "")).strip(),
+        )
+        if key4 in saved_map:
+            c_val, b_val, rs_val = saved_map[key4]
+            if pd.isna(r["實際結束計分牌"]) or str(r["實際結束計分牌"]).strip() == "":
+                out_df.at[idx, "實際結束計分牌"] = c_val
+            if pd.isna(r["手動加分"]) or str(r["手動加分"]).strip() == "":
+                out_df.at[idx, "手動加分"] = b_val
+            if pd.isna(r["加分原因"]) or str(r["加分原因"]).strip() == "":
+                out_df.at[idx, "加分原因"] = rs_val
+
+    fd, tmp_path = tempfile.mkstemp(suffix=".tmp", dir=str(folder))
+    os_close = __import__("os").close(fd)
+    try:
+        out_df.to_csv(tmp_path, index=False, encoding="utf-8-sig")
+        shutil.move(tmp_path, chips_path)
+    except Exception:
+        if Path(tmp_path).exists():
+            Path(tmp_path).unlink()
+        raise
+    return out_df
 
 
 def load_phone_claims(folder: Path) -> pd.DataFrame:
-    """讀取領機登記表（只做標記，實際扣分由結算日旗標控制）"""
     path = folder / "phone_claims.csv"
-    cols = [
-        "round_id", "player_id", "player_name", "claimed",
-        "claim_date", "deduct_on_round_end", "photo_file", "note",
-    ]
+    cols = ["round_id", "player_id", "player_name", "claimed", "claim_date", "deduct_on_round_end", "photo_file", "note"]
     if not path.exists():
         return pd.DataFrame(columns=cols)
     df = pd.read_csv(path, encoding="utf-8-sig")
@@ -89,88 +196,17 @@ def load_phone_claims(folder: Path) -> pd.DataFrame:
     df["round_id"] = pd.to_numeric(df["round_id"], errors="coerce").fillna(0).astype(int)
     df["claimed"] = pd.to_numeric(df["claimed"], errors="coerce").fillna(0).astype(int)
     df["deduct_on_round_end"] = pd.to_numeric(df["deduct_on_round_end"], errors="coerce").fillna(1).astype(int)
-    df["player_id_norm"] = df["player_id"].apply(normalize_id)
     return df
 
 
-def settle_round_end(
-    round_scores: Dict[str, float],
-    claims_df: pd.DataFrame,
-    round_id: int,
-    is_round_end: bool,
-) -> tuple[Dict[str, float], Dict[str, float]]:
-    """
-    輪次結算：
-    - 未到輪次最後一天：不扣 100 分、不產生跨輪保留分
-    - 輪次最後一天結算：對 claimed==1 且 deduct_on_round_end==1 者扣 100 分，
-      再以 (raw_score - deduction) > 50 計算 10% 保留分
-    """
-    deductions: Dict[str, float] = {}
-    carryovers: Dict[str, float] = {}
-
-    claimed_cnt: Dict[str, int] = {}
-    if claims_df is not None and not claims_df.empty:
-        sub = claims_df[(claims_df["round_id"] == round_id) & (claims_df["claimed"] == 1)]
-        for _, r in sub.iterrows():
-            pid = normalize_id(r.get("player_id", ""))
-            if pid and int(r.get("deduct_on_round_end", 1)) == 1:
-                claimed_cnt[pid] = claimed_cnt.get(pid, 0) + 1
-
-    for pid, raw_score in round_scores.items():
-        deduct = PHONE_DEDUCTION * claimed_cnt.get(pid, 0) if is_round_end else 0.0
-        deductions[pid] = round(deduct, 2)
-        after_deduct = raw_score - deduct
-        if is_round_end and after_deduct > CARRYOVER_THRESHOLD:
-            carryovers[pid] = round(after_deduct * CARRYOVER_RATE, 2)
-        else:
-            carryovers[pid] = 0.0
-
-    return deductions, carryovers
-
-
-def sync_xlsx_milestones(xlsx_path: Path, board_df: pd.DataFrame):
-    """將 所屬輪次、達標50分日期、達標100分日期 回寫至 5_每日公告排行榜"""
-    if not xlsx_path.exists() or board_df.empty or "系統歸戶編號" not in board_df.columns:
-        return
-    wb = openpyxl.load_workbook(xlsx_path)
-    if "5_每日公告排行榜" not in wb.sheetnames:
-        return
-    ws = wb["5_每日公告排行榜"]
-    headers = [str(ws.cell(3, c).value or "").strip() for c in range(1, ws.max_column + 1)]
-    if "系統歸戶編號" not in headers:
-        return
-    ply_col = headers.index("系統歸戶編號") + 1
-
-    col_map = {}
-    cur_max = ws.max_column
-    for nc in ("所屬輪次", "達標50分日期", "達標100分日期"):
-        if nc in headers:
-            col_map[nc] = headers.index(nc) + 1
-        else:
-            cur_max += 1
-            col_map[nc] = cur_max
-            ws.cell(3, cur_max, nc)
-
-    lookup = board_df.set_index("系統歸戶編號").to_dict(orient="index")
-    for r in range(4, ws.max_row + 1):
-        pid = str(ws.cell(r, ply_col).value or "").strip()
-        if pid in lookup:
-            info = lookup[pid]
-            ws.cell(r, col_map["所屬輪次"], info.get("所屬輪次", "首輪"))
-            ws.cell(r, col_map["達標50分日期"], info.get("達標50分日期", ""))
-            ws.cell(r, col_map["達標100分日期"], info.get("達標100分日期", ""))
-    wb.save(xlsx_path)
-
-
 def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
-    ensure_ending_chips_schema(folder)
+    chips_df = sync_ending_chips_from_records(folder)
     claims_df = load_phone_claims(folder)
 
     xlsx_path = folder / "絕地求生挑戰賽_Python自動戰報.xlsx"
     board_path = folder / "絕地求生_每日公告排行榜.csv"
-
     if not xlsx_path.exists():
-        print(f"[警告] 找不到 {xlsx_path}；原始流水帳 CSV 沒有直接積分欄，請先跑原本的戰報產出流程。")
+        print(f"[警告] 找不到 {xlsx_path}")
         return
 
     df_daily = pd.read_excel(xlsx_path, sheet_name="4_每日營業日彙總", header=2)
@@ -179,50 +215,63 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
     if cutoff_date:
         df_daily = df_daily[df_daily["營業日"] <= cutoff_date].copy()
 
+    # 合併 ending_chips.csv 的手動加分（依營業日＋會員編號/姓名）
+    chips_df["營業日"] = pd.to_datetime(chips_df["所屬營業日"], errors="coerce").dt.strftime("%Y-%m-%d")
+    chips_df["mb"] = pd.to_numeric(chips_df["手動加分"], errors="coerce").fillna(0.0)
+    chips_df["mid_n"] = chips_df["會員編號"].apply(normalize_id)
+    bonus_by_day_name = chips_df.groupby(["營業日", "會員姓名"])["mb"].sum().to_dict()
+
     latest_date = cutoff_date or (df_daily["營業日"].max() if not df_daily.empty else "")
     prev_carryover: Dict[str, float] = {}
     latest_board = pd.DataFrame()
     winners_payload = []
 
     for r_cfg in ROUNDS:
-        rid = r_cfg["round_id"]
-        rname = r_cfg["name"]
+        rid, rname = r_cfg["round_id"], r_cfg["name"]
         s_date, e_date = r_cfg["start_date"], r_cfg["end_date"]
-
         r_df = df_daily[(df_daily["營業日"] >= s_date) & (df_daily["營業日"] <= e_date)].sort_values(["營業日", "系統歸戶編號"])
         if r_df.empty and rid > 1 and not prev_carryover:
             continue
 
         is_round_end = bool(latest_date and latest_date >= e_date)
         players = sorted(set(r_df["系統歸戶編號"].dropna().astype(str)) | set(prev_carryover.keys()))
-        name_map = (
-            r_df.groupby("系統歸戶編號")["會員姓名"].last().to_dict()
-            if not r_df.empty else {}
-        )
+        name_map = r_df.groupby("系統歸戶編號")["會員姓名"].last().to_dict() if not r_df.empty else {}
 
         cum_scores = {p: float(prev_carryover.get(p, 0.0)) for p in players}
         base_scores = {p: 0.0 for p in players}
-        reach_50: Dict[str, str] = {p: (s_date if cum_scores[p] >= 50 else "") for p in players}
-        reach_100: Dict[str, str] = {p: (s_date if cum_scores[p] >= 100 else "") for p in players}
+        reach_50 = {p: (s_date if cum_scores[p] >= 50 else "") for p in players}
+        reach_100 = {p: (s_date if cum_scores[p] >= 100 else "") for p in players}
 
         for d, grp in r_df.groupby("營業日", sort=True):
             for _, row in grp.iterrows():
                 p = str(row["系統歸戶編號"]).strip()
+                pname = str(row.get("會員姓名", "")).strip()
                 pts = float(pd.to_numeric(row.get("當日營業日實得總分", 0), errors="coerce") or 0.0)
-                base_scores[p] = round(base_scores[p] + pts, 2)
-                cum_scores[p] = round(cum_scores[p] + pts, 2)
+                mb = float(bonus_by_day_name.get((d, pname), 0.0))
+                total_add = pts + mb
+                base_scores[p] = round(base_scores[p] + total_add, 2)
+                cum_scores[p] = round(cum_scores[p] + total_add, 2)
                 if not reach_50[p] and cum_scores[p] >= 50:
                     reach_50[p] = d
                 if not reach_100[p] and cum_scores[p] >= 100:
                     reach_100[p] = d
 
-        deductions, next_carryover = settle_round_end(cum_scores, claims_df, rid, is_round_end)
+        claimed_cnt = {}
+        if not claims_df.empty:
+            sub = claims_df[(claims_df["round_id"] == rid) & (claims_df["claimed"] == 1)]
+            for _, cr in sub.iterrows():
+                if int(cr.get("deduct_on_round_end", 1)) == 1:
+                    pid = normalize_id(cr.get("player_id", ""))
+                    if pid:
+                        claimed_cnt[pid] = claimed_cnt.get(pid, 0) + 1
 
         rows = []
+        next_carryover = {}
         for p in players:
             raw_round = cum_scores[p]
-            ded = deductions.get(p, 0.0)
+            ded = PHONE_DEDUCTION * claimed_cnt.get(p, 0) if is_round_end else 0.0
             net = round(raw_round - ded, 2)
+            next_carryover[p] = round(net * CARRYOVER_RATE, 2) if (is_round_end and net > CARRYOVER_THRESHOLD) else 0.0
             rows.append({
                 "系統歸戶編號": p,
                 "會員姓名": name_map.get(p, p),
@@ -246,7 +295,6 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
         r_board.insert(0, "目前排名", r_board.index + 1)
         latest_board = r_board
 
-        # 僅在已有實際領機登記（claimed==1）或達標 100 分時輸出 winners.json
         winners_payload = []
         if not claims_df.empty:
             claimed_sub = claims_df[(claims_df["round_id"] == rid) & (claims_df["claimed"] == 1)].head(r_cfg["phone_quota"])
@@ -270,18 +318,16 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
 
     if not latest_board.empty:
         latest_board.to_csv(board_path, index=False, encoding="utf-8-sig")
-        sync_xlsx_milestones(xlsx_path, latest_board)
         print(f"已更新排行榜：{board_path}")
 
-    winners_file = folder / "winners.json"
-    with open(winners_file, "w", encoding="utf-8") as f:
+    with open(folder / "winners.json", "w", encoding="utf-8") as f:
         json.dump(winners_payload, f, ensure_ascii=False, indent=2)
-    print(f"已更新得獎名單：{winners_file}（共 {len(winners_payload)} 位）")
+    print(f"已更新 winners.json（共 {len(winners_payload)} 位）")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--folder", type=str, default=".")
-    parser.add_argument("--cutoff", type=str, default=None, help="指定結算營業日 YYYY-MM-DD")
+    parser.add_argument("--cutoff", type=str, default=None)
     args = parser.parse_args()
     run_scoring(Path(args.folder), args.cutoff)
