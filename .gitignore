@@ -1,0 +1,7 @@
+member-tournament-records_*.csv
+tournament-revenue_*.csv
+*.xlsx
+*.bak
+*.tmp
+新增 文字檔案*.txt
+__pycache__/
