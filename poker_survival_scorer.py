@@ -3,8 +3,9 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 import openpyxl
@@ -66,6 +67,11 @@ ROUNDS = build_rounds()
 # ==============================================================================
 # 2. 共用正規化、級別與門檻計算
 # ==============================================================================
+def _safe_float(val, default: float = 0.0) -> float:
+    num = pd.to_numeric(val, errors="coerce")
+    return float(default) if pd.isna(num) else float(num)
+
+
 def normalize_id(val) -> str:
     if val is None or (isinstance(val, float) and pd.isna(val)):
         return ""
@@ -80,6 +86,13 @@ def normalize_id(val) -> str:
 def to_biz_date(dt_val) -> str:
     if dt_val is None or (isinstance(dt_val, float) and pd.isna(dt_val)):
         return ""
+    if isinstance(dt_val, datetime):
+        if dt_val.hour == 0 and dt_val.minute == 0 and dt_val.second == 0:
+            return dt_val.strftime("%Y-%m-%d")
+        dt = dt_val - timedelta(days=1) if dt_val.hour < 6 else dt_val
+        return dt.strftime("%Y-%m-%d")
+    if isinstance(dt_val, date):
+        return dt_val.strftime("%Y-%m-%d")
     s = str(dt_val).strip()
     if not s or s.lower() in ("nan", "none"):
         return ""
@@ -150,6 +163,16 @@ def classify_suggestion(mid: str, prize: float, threshold: int, excl_ids: Set[st
 # ==============================================================================
 def sync_ending_chips_from_records(folder: Path, excl_ids: Set[str]) -> pd.DataFrame:
     chips_path = folder / "ending_chips.csv"
+    double_ext_path = folder / "ending_chips.csv.csv"
+    if not chips_path.exists() and double_ext_path.exists():
+        shutil.move(str(double_ext_path), str(chips_path))
+        print("[自動修復] 偵測到重複副檔名 ending_chips.csv.csv，已自動更正為 ending_chips.csv")
+
+    if not chips_path.exists() and (folder / "絕地求生挑戰賽_Python自動戰報.xlsx").exists():
+        print("[ERROR] 資料夾內找不到 ending_chips.csv（可能被誤移至備份資料夾，或檔名多了括號/數字）！")
+        print("        為防止自動產生空白表把全體玩家單場積分洗成 0 分，已中止執行。請放回正確的 ending_chips.csv。")
+        sys.exit(1)
+
     cols = [
         "所屬營業日", "賽事日期時間", "賽事名稱", "會員編號", "會員姓名",
         "實際結束計分牌", "手動加分", "加分原因", "當輪達標門檻",
@@ -170,6 +193,13 @@ def sync_ending_chips_from_records(folder: Path, excl_ids: Set[str]) -> pd.DataF
         for c in cols:
             if c not in existing_df.columns:
                 existing_df[c] = ""
+
+        filled_pos = (pd.to_numeric(existing_df["實際結束計分牌"], errors="coerce").fillna(0) > 0).sum()
+        if len(existing_df) >= 50 and filled_pos == 0 and (folder / "絕地求生挑戰賽_Python自動戰報.xlsx").exists():
+            print(f"[ERROR] 目前的 ending_chips.csv 共有 {len(existing_df)} 筆紀錄，但「實際結束計分牌」全部是空白！")
+            print("        這通常是先前找不到原檔而自動產生的空白表（會導致只剩滿場加碼，例如陳家興變成 11.0 分）。")
+            print("        為保護戰報分數，已中止執行！請用已填寫計分牌的 ending_chips.csv 覆蓋後再試。")
+            sys.exit(1)
 
         dedup_rows = []
         for _, r in existing_df.iterrows():
@@ -206,7 +236,7 @@ def sync_ending_chips_from_records(folder: Path, excl_ids: Set[str]) -> pd.DataF
 
             r_cfg = next((x for x in ROUNDS if x["start_date"] <= biz <= x["end_date"]), ROUNDS[0])
             thr = event_threshold(ev, r_cfg["multiplier"])
-            prize = float(pd.to_numeric(row_dict.get("基本獎金", 0), errors="coerce") or 0.0)
+            prize = _safe_float(row_dict.get("基本獎金", 0), 0.0)
             row_dict["當輪達標門檻"] = thr
             row_dict["獎金反推預估碼"] = int(round(prize * PRIZE_TO_CHIP_RATIO)) if prize > 0 else 0
 
@@ -257,7 +287,7 @@ def sync_ending_chips_from_records(folder: Path, excl_ids: Set[str]) -> pd.DataF
 
             r_cfg = next((x for x in ROUNDS if x["start_date"] <= biz <= x["end_date"]), ROUNDS[0])
             thr = event_threshold(ev, r_cfg["multiplier"])
-            prize = float(pd.to_numeric(r.get("獲獎金額", 0), errors="coerce") or 0.0)
+            prize = _safe_float(r.get("獲獎金額", 0), 0.0)
             est = int(round(prize * PRIZE_TO_CHIP_RATIO)) if prize > 0 else 0
             sug = classify_suggestion(mid, prize, thr, excl_ids)
 
@@ -333,7 +363,7 @@ def load_records_fee_map(folder: Path) -> Dict[Tuple[str, str, str], float]:
             pname = str(r.get("會員姓名", "")).strip()
             if not biz or not ev or not pname:
                 continue
-            fee = float(pd.to_numeric(r.get("實收行政費", 0), errors="coerce") or 0.0)
+            fee = _safe_float(r.get("實收行政費", 0), 0.0)
             key = (biz, ev, pname)
             fee_map[key] = fee_map.get(key, 0.0) + fee
     return fee_map
@@ -387,18 +417,18 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
 
         key4 = (biz, ev, mid, pname)
         key3 = (biz, ev, pname)
-        if mid and key4 in chip_map_4 and chip_map_4[key4] is not None:
-            chips = chip_map_4[key4]
+        if mid and key4 in chip_map_4:
+            chips = 0.0 if chip_map_4[key4] is None else chip_map_4[key4]
             if "實際結束計分牌" in idx3:
                 ws3.cell(r, idx3["實際結束計分牌"], chips)
-        elif key3 in chip_map_3 and chip_map_3[key3] is not None:
-            chips = chip_map_3[key3]
+        elif key3 in chip_map_3:
+            chips = 0.0 if chip_map_3[key3] is None else chip_map_3[key3]
             if "實際結束計分牌" in idx3:
                 ws3.cell(r, idx3["實際結束計分牌"], chips)
         else:
-            chips = float(pd.to_numeric(ws3.cell(r, idx3["實際結束計分牌"]).value, errors="coerce") or 0.0)
+            chips = _safe_float(ws3.cell(r, idx3["實際結束計分牌"]).value, 0.0)
 
-        fee_sheet = float(pd.to_numeric(ws3.cell(r, idx3["同場累計行政費"]).value, errors="coerce") or 0.0) if "同場累計行政費" in idx3 else 0.0
+        fee_sheet = _safe_float(ws3.cell(r, idx3["同場累計行政費"]).value, 0.0) if "同場累計行政費" in idx3 else 0.0
         fee_csv = rec_fee_map.get(key3, 0.0)
         fee = fee_csv if key3 in rec_fee_map else fee_sheet
 
@@ -412,7 +442,7 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
             ws3.cell(r, idx3["當輪達標門檻"], thr)
 
         is_excl = (mid in excl_ids) or (str(ws3.cell(r, idx3["過關判定"]).value or "").startswith("內部排除"))
-        card_pt = float(pd.to_numeric(ws3.cell(r, idx3["1%加成卡分"]).value, errors="coerce") or 0.0) if "1%加成卡分" in idx3 else 0.0
+        card_pt = _safe_float(ws3.cell(r, idx3["1%加成卡分"]).value, 0.0) if "1%加成卡分" in idx3 else 0.0
 
         if is_excl:
             status = "內部排除(0分)"
@@ -473,7 +503,7 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
         card_sum = agg["card_sum"]
 
         if agg["excluded"] or paid_cnt <= 0 or not agg["tiers"]:
-            min_tier = int(pd.to_numeric(ws4.cell(r, idx4["當日最低級別"]).value, errors="coerce") or 3400)
+            min_tier = int(_safe_float(ws4.cell(r, idx4["當日最低級別"]).value, 3400.0))
             full_bonus = 0.0
         else:
             min_tier = min(agg["tiers"])
@@ -609,7 +639,7 @@ def sync_xlsx_milestones(xlsx_path: Path, board_df: pd.DataFrame):
     cur_max = ws.max_column
     for nc in (
         "目前排名", "所屬輪次", "本輪實得積分", "本輪核銷扣分",
-        "本輪目前淨積分", "全季原始總積分", "達標50分日期", "達標100分日期",
+        "本輪目前淨積分", "全季原始總積分", "衝刺狀態提示", "達標50分日期", "達標100分日期",
     ):
         if nc in headers:
             col_map[nc] = headers.index(nc) + 1
@@ -635,10 +665,14 @@ def sync_xlsx_milestones(xlsx_path: Path, board_df: pd.DataFrame):
                 ws.cell(r, col_map["本輪目前淨積分"], info.get("本輪目前淨積分", 0))
             if "全季原始總積分" in col_map:
                 ws.cell(r, col_map["全季原始總積分"], info.get("全季原始總積分", 0))
+            if "衝刺狀態提示" in col_map and "衝刺狀態提示" in info:
+                ws.cell(r, col_map["衝刺狀態提示"], info.get("衝刺狀態提示", ""))
             if "達標50分日期" in col_map:
-                ws.cell(r, col_map["達標50分日期"], info.get("達標50分日期", ""))
+                d50 = info.get("達標50分日期", "")
+                ws.cell(r, col_map["達標50分日期"], None if pd.isna(d50) or str(d50).strip() == "" else d50)
             if "達標100分日期" in col_map:
-                ws.cell(r, col_map["達標100分日期"], info.get("達標100分日期", ""))
+                d100 = info.get("達標100分日期", "")
+                ws.cell(r, col_map["達標100分日期"], None if pd.isna(d100) or str(d100).strip() == "" else d100)
     wb.save(xlsx_path)
 
 
@@ -685,9 +719,21 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
         if r_df.empty and rid > 1 and not prev_carryover:
             continue
 
+        s5_name_map = {}
+        try:
+            df5_base = pd.read_excel(xlsx_path, sheet_name="5_每日公告排行榜", header=2)
+            for _, r5 in df5_base.iterrows():
+                p5 = str(r5.get("系統歸戶編號", "") or "").strip()
+                if p5 and p5.lower() != "nan":
+                    s5_name_map[p5] = str(r5.get("會員姓名", p5) or p5).strip()
+        except Exception:
+            pass
+
         is_round_end = bool(latest_date and latest_date >= e_date)
-        players = sorted(set(r_df["系統歸戶編號"].dropna().astype(str)) | set(prev_carryover.keys()))
-        name_map = r_df.groupby("系統歸戶編號")["會員姓名"].last().to_dict() if not r_df.empty else {}
+        players = sorted(set(r_df["系統歸戶編號"].dropna().astype(str)) | set(prev_carryover.keys()) | set(s5_name_map.keys()))
+        name_map = dict(s5_name_map)
+        if not r_df.empty:
+            name_map.update(r_df.groupby("系統歸戶編號")["會員姓名"].last().to_dict())
         all_name_map.update(name_map)
 
         cum_scores = {p: float(prev_carryover.get(p, 0.0)) for p in players}
@@ -699,7 +745,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
             for _, row in grp.iterrows():
                 p = str(row["系統歸戶編號"]).strip()
                 pname = str(row.get("會員姓名", "")).strip()
-                pts = float(pd.to_numeric(row.get("當日營業日實得總分", 0), errors="coerce") or 0.0)
+                pts = _safe_float(row.get("當日營業日實得總分", 0), 0.0)
                 mb = float(bonus_by_day_name.get((d, pname), 0.0))
                 total_add = pts + mb
                 base_scores[p] = round(base_scores[p] + total_add, 2)
@@ -726,6 +772,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                 "本輪核銷扣分": ded,
                 "本輪目前淨積分": net,
                 "全季原始總積分": season_raw_totals.get(p, raw_round),
+                "衝刺狀態提示": "已達標100分（可領手機）" if net >= 100.0 else f"距50分門檻差 {max(0.0, 50.0 - net):.2f} 分",
                 "達標50分日期": reach_50[p],
                 "達標100分日期": reach_100[p],
             })
@@ -737,7 +784,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                 c for c in [
                     "系統歸戶編號", "HyperPoker ID", "Pokerfans ID",
                     "本輪參賽場次", "三輪參賽場次",
-                    "本輪已領手機", "衝刺狀態提示", "榜單更新時間",
+                    "本輪已領手機", "榜單更新時間",
                 ]
                 if c in existing.columns
             ]
