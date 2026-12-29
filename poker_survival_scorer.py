@@ -58,12 +58,12 @@ DELETED_CHIP_KEYS: Set[Tuple[str, str, str, str]] = {
 
 def build_rounds() -> List[dict]:
     # 首輪：1.33倍，先達100分先領（上限2支）
-    # 次輪：高於起始碼即可（超過起始碼），須超過100分且於最後一天取最高前3名（上限3支）
-    # 三輪：恢復1.33倍，須超過100分且於最後一天取最高前3名（上限3支）
+    # 次輪：高於起始碼即可（> 1.00倍），須超過100分且於最後一天取最高前3名（上限3支）
+    # 三輪：高於起始碼1.33倍（> 1.33倍），規則比照次輪：須超過100分且於最後一天取最高前4名（上限4支）
     specs = [
         (1, "首輪", 1.33, 2, False, "first_to_100"),
-        (2, "次輪", 1.00, 3, True,  "top3_gt_100_end"),
-        (3, "三輪", 1.33, 3, False, "top3_gt_100_end"),
+        (2, "次輪", 1.00, 3, True,  "top_n_gt_100_end"),
+        (3, "三輪", 1.33, 4, True,  "top_n_gt_100_end"),
     ]
     rounds = []
     cur = SEASON_START
@@ -151,17 +151,18 @@ def get_tier_rule(tier: int) -> Tuple[int, float, int, float]:
 def event_threshold(ev_name: str, mult: float, raw_tier=None, strict_gt_start: bool = False) -> int:
     tier = detect_tier(ev_name, raw_tier)
     start_chips, _, _, _ = get_tier_rule(tier)
+    base_thr = int(round(start_chips * mult))
     if strict_gt_start:
-        return int(start_chips) + 1
-    return int(round(start_chips * mult))
+        return base_thr + 1
+    return base_thr
 
 
 def is_chips_passed(chips: float, start_chips: int, mult: float, strict_gt_start: bool = False) -> Tuple[bool, int]:
     """判定單場計分牌是否過關，回傳 (是否過關, 門檻顯示值)"""
+    base_thr = int(round(start_chips * mult))
     if strict_gt_start:
-        return (chips > float(start_chips)), int(start_chips) + 1
-    thr = int(round(start_chips * mult))
-    return (thr > 0 and chips >= float(thr)), thr
+        return (base_thr > 0 and chips > float(base_thr)), base_thr + 1
+    return (base_thr > 0 and chips >= float(base_thr)), base_thr
 
 
 def load_exclusion_ids(xlsx_path: Path) -> Set[str]:
@@ -1136,7 +1137,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
         rid, rname = r_cfg["round_id"], r_cfg["name"]
         s_date, e_date = r_cfg["start_date"], r_cfg["end_date"]
         base_quota = int(r_cfg["phone_quota"])
-        effective_quota = base_quota  # 取消跨輪順延，每輪獨立名額（2 / 3 / 3），空缺直接由當輪前10名獎金遞補
+        effective_quota = base_quota  # 取消跨輪順延，每輪獨立名額（2 / 3 / 4），空缺直接由當輪前10名獎金遞補
         strict_gt = bool(r_cfg.get("strict_gt_start", False))
         award_mode = str(r_cfg.get("award_mode", "first_to_100"))
 
@@ -1195,7 +1196,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
         round_games = {p: 0 for p in players}
         reach_50 = {p: (s_date if cum_scores[p] >= 50.0 else "") for p in players}
         reach_50_pts = {p: (cum_scores[p] if cum_scores[p] >= 50.0 else 0.0) for p in players}
-        threshold_100_check = (lambda sc: sc > 100.0) if award_mode == "top3_gt_100_end" else (lambda sc: sc >= 100.0)
+        threshold_100_check = (lambda sc: sc > 100.0) if award_mode in ("top_n_gt_100_end", "top3_gt_100_end") else (lambda sc: sc >= 100.0)
         reach_100 = {p: (s_date if threshold_100_check(cum_scores[p]) else "") for p in players}
 
         applied_mb: Set[Tuple[str, str]] = set()
@@ -1243,7 +1244,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                 pid_k,
             )
 
-        if award_mode == "top3_gt_100_end":
+        if award_mode in ("top_n_gt_100_end", "top3_gt_100_end"):
             gt100_sorted = sorted(
                 [p for p in players if cum_scores.get(p, 0.0) > 100.0],
                 key=lambda p: _round_tiebreak_key(p, cum_scores.get(p, 0.0)),
@@ -1262,7 +1263,8 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                         "note": mc.get("note", f"{rname}結算破百前{effective_quota}名"),
                     })
             else:
-                resolved_claims = manual_claims
+                # 次輪／三輪於最後一天才正式核銷最高前N名（次輪前3、三輪前4）並扣100分，輪中不提前扣分
+                resolved_claims = []
         else:
             resolved_claims = manual_claims
             provisional_phone_pids = [c["pid"] for c in resolved_claims]
@@ -1291,7 +1293,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                         tip = f"📱 已獲本輪手機｜扣100分後需超過50分始保留（尚需超過 {need_more:.2f} 分）"
                 else:
                     tip = "📱 已獲本輪手機｜持續衝刺季末總積分王"
-            elif award_mode == "top3_gt_100_end":
+            elif award_mode in ("top_n_gt_100_end", "top3_gt_100_end"):
                 if p in provisional_set:
                     pos_idx = provisional_phone_pids.index(p) + 1
                     tip = f"📱 已破百暫居手機區第 {pos_idx} 位（守住最後一天前{effective_quota}名即得機）"
@@ -1350,7 +1352,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
             if item["本輪已領手機"] >= 1:
                 prize_label = "📱 頭獎手機（已核銷）"
             elif pid_cur in phone_holder_pids:
-                prize_label = "📱 暫居手機資格（破百前3）"
+                prize_label = f"📱 暫居手機資格（破百前{effective_quota}）"
             elif rank_idx <= 10 and cash_cursor < len(cash_prizes):
                 amt = cash_prizes[cash_cursor]
                 cash_cursor += 1
@@ -1421,6 +1423,25 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                 "photo_path": photo_path,
             })
 
+        provisional_winners = []
+        if award_mode in ("top_n_gt_100_end", "top3_gt_100_end") and not is_round_end:
+            for idx_p, pid_p in enumerate(provisional_phone_pids, 1):
+                prow_p = next((x for x in raw_rows if x["系統歸戶編號"] == pid_p), None)
+                mc_p = manual_claim_by_pid.get(pid_p, {})
+                provisional_winners.append({
+                    "rank": idx_p,
+                    "round_id": rid,
+                    "round_name": rname,
+                    "player_id": pid_p,
+                    "name": (prow_p["會員姓名"] if prow_p else pid_p),
+                    "reached_100_at": (prow_p["達標100分日期"] if prow_p else "") or "-",
+                    "score": float(prow_p["本輪目前淨積分"]) if prow_p else 0.0,
+                    "raw_score": float(prow_p["_raw_round"]) if prow_p else 0.0,
+                    "photo_path": mc_p.get("photo_file", ""),
+                    "provisional": True,
+                    "quota": effective_quota,
+                })
+
         active_winners_payload = round_winners
         rounds_history_payload.append({
             "round_id": rid,
@@ -1440,6 +1461,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
             "leaderboard": final_rows,
             "qualified_50": qualified_50_list,
             "winners": round_winners,
+            "provisional_winners": provisional_winners,
         })
 
         prev_carryover = next_carryover
@@ -1492,6 +1514,9 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
 
     champion = compute_season_champion(xlsx_path, season_raw_totals, all_name_map, cutoff_date=latest_date)
     if champion:
+        champion["is_season_end"] = bool(latest_date >= ROUNDS[-1]["end_date"])
+        champion["end_date"] = ROUNDS[-1]["end_date"]
+        champion["photo_path"] = "assets/winners/season_champion.jpg"
         with open(folder / "season_champion.json", "w", encoding="utf-8") as f:
             json.dump(champion, f, ensure_ascii=False, indent=2)
         print(f"已更新 season_champion.json：{champion['player_name']}（{champion['season_raw_score']} 分）")

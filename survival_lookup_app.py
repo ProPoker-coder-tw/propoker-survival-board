@@ -66,6 +66,18 @@ def load_rounds_history() -> dict:
         return {}
 
 
+@st.cache_data(ttl=60)
+def load_season_champion() -> dict:
+    if not SEASON_CHAMPION_PATH.exists():
+        return {}
+    try:
+        with open(SEASON_CHAMPION_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 SUIT_STRIP_HTML = (
     '<div class="suit-strip">'
     '<span class="suit-item"><svg viewBox="0 0 24 24" class="suit-icon"><path d="M12 2L20 11C22 13.2 22 16.5 19.8 18.2C18 19.6 15.5 19.4 13.8 17.8L12 16L10.2 17.8C8.5 19.4 6 19.6 4.2 18.2C2 16.5 2 13.2 4 11L12 2Z" fill="currentColor"/><path d="M12 18.5L8.5 22H15.5L12 18.5Z" fill="currentColor"/></svg><span>黑桃</span></span>'
@@ -492,29 +504,45 @@ def load_board() -> tuple[pd.DataFrame, str]:
     return _prepare_board_df(df, round_id=rid), src
 
 
-def _winner_card_html(medal: str, label: str, info: dict | None, is_first: bool, round_name: str = "本輪") -> str:
+def _winner_card_html(
+    medal: str,
+    label: str,
+    info: dict | None,
+    is_first: bool,
+    round_name: str = "本輪",
+    empty_hint: str = "",
+) -> str:
     cls = "winner-card gold-1" if is_first else "winner-card"
     if not info:
+        hint_txt = empty_hint or f"{round_name}尚未有玩家達成此手機名額"
         return (
             f'<div class="{cls}">'
             f'<div class="winner-medal">{medal} {label}</div>'
             f'<div class="winner-name">虛位以待</div>'
-            f'<div class="winner-meta">{html.escape(round_name)}尚未有玩家核銷此名額</div>'
+            f'<div class="winner-meta">{html.escape(hint_txt)}</div>'
             f'</div>'
         )
+    is_prov = bool(info.get("provisional", False))
     name_txt = html.escape(mask_name(info.get("name", "選手")))
+    if is_prov:
+        name_txt = f"{name_txt}（暫居）"
     date_txt = html.escape(str(info.get("reached_100_at", "-")))
     score_txt = _fmt_num(info.get("score", 0))
     raw_val = info.get("raw_score", None)
-    raw_line = f"（領機前累計 {_fmt_num(raw_val)} 分）" if raw_val is not None else ""
     photo_uri = _img_data_uri(str(info.get("photo_path", "")))
     img_html = f'<img src="{photo_uri}" class="winner-photo" alt="{label}">' if photo_uri else ""
+    if is_prov:
+        q_num = int(info.get("quota", 3 if info.get("round_id") == 2 else 4))
+        meta_html = f"破百日期：{date_txt}<br>目前累計積分：{score_txt} 分（最後一天結算鎖定前{q_num}名）"
+    else:
+        raw_line = f"（領機前累計 {_fmt_num(raw_val)} 分）" if raw_val is not None else ""
+        meta_html = f"核銷／達標日期：{date_txt}<br>目前淨積分：{score_txt} 分{raw_line}"
     return (
         f'<div class="{cls}">'
         f'{img_html}'
         f'<div class="winner-medal">{medal} {label}</div>'
         f'<div class="winner-name">{name_txt}</div>'
-        f'<div class="winner-meta">達標日期：{date_txt}<br>目前淨積分：{score_txt} 分{raw_line}</div>'
+        f'<div class="winner-meta">{meta_html}</div>'
         f'</div>'
     )
 
@@ -595,8 +623,8 @@ selected_view = st.radio(
 if selected_view == ROUND_LABELS[3]:
     st.markdown(
         '<div class="round-banner">'
-        '<strong>🌟 季末總積分王加碼手機 1 支</strong>｜依三輪累計【原始總生存點數】最高者獲得'
-        '（領機扣 100 分與跨輪 10% 保留分均不扣減亦不重複計入原始總分；若同分依序比較 21500 → 11000 → 6600 → 3400 → 1200 高階參賽場次）。'
+        '<strong>🌟 季末總冠軍專屬手機 1 支</strong>（全季手機總配置：首輪 2 支 ＋ 次輪 3 支 ＋ 三輪 4 支 ＋ 總冠軍 1 支，各輪未送出名額不跨輪順延）<br>'
+        '依三輪累計【原始總生存點數】最高者獲得（領機扣 100 分與跨輪 10% 保留分均不扣減亦不重複計入原始總分；同分依序比較 21500 → 11000 → 6600 → 3400 → 1200 高階參賽場次）。'
         '</div>',
         unsafe_allow_html=True,
     )
@@ -686,6 +714,28 @@ if selected_view == ROUND_LABELS[3]:
         unsafe_allow_html=True,
     )
 
+    champ_info = (history_doc.get("season_champion") if history_doc else None) or load_season_champion()
+    st.divider()
+    st.subheader("👑 季末總冠軍專屬手機得主（全季原始總積分第 1 名｜名額 1 支）")
+    if champ_info and float(champ_info.get("season_raw_score", 0)) > 0:
+        is_s_end = bool(champ_info.get("is_season_end", False))
+        c_name = mask_name(champ_info.get("player_name", "選手"))
+        c_pts = _fmt_num(champ_info.get("season_raw_score", 0))
+        c_photo = _img_data_uri(str(champ_info.get("photo_path", "assets/winners/season_champion.jpg")))
+        c_img_html = f'<img src="{c_photo}" class="winner-photo" alt="季末總冠軍">' if c_photo else ""
+        c_status_lbl = "🏆 季末總冠軍得主（已結算定案）" if is_s_end else "🔥 目前暫居全季總積分領先（2027-04-08 三輪結束結算鎖定）"
+        st.markdown(
+            f'<div class="winner-card gold-1">'
+            f'{c_img_html}'
+            f'<div class="winner-medal">{c_status_lbl}</div>'
+            f'<div class="winner-name">{html.escape(c_name)}</div>'
+            f'<div class="winner-meta">全季原始總積分：{c_pts} 分｜專屬獎勵：📱 總冠軍手機 1 支</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.info("全季賽事統計中，將於三輪結束（2027-04-08）結算總冠軍手機得主。")
+
 # ==============================================================================
 # 檢視模式 B：首輪 ／ 次輪 ／ 三輪 個別輪次排行榜、動態遞補獎金、前10名50分、手機賀卡
 # ==============================================================================
@@ -698,16 +748,21 @@ else:
     r_name = r_info["name"] if r_info else ("首輪" if sel_rid == 1 else ("次輪" if sel_rid == 2 else "三輪"))
     r_start = r_info["start_date"] if r_info else ("2026-12-10" if sel_rid == 1 else ("2027-01-19" if sel_rid == 2 else "2027-02-28"))
     r_end = r_info["end_date"] if r_info else ("2027-01-18" if sel_rid == 1 else ("2027-02-27" if sel_rid == 2 else "2027-04-08"))
-    r_mult = r_info["multiplier"] if r_info else (1.33 if sel_rid in (1, 3) else 1.00)
-    strict_gt = bool(r_info.get("strict_gt_start", sel_rid == 2)) if r_info else (sel_rid == 2)
-    award_mode = str(r_info.get("award_mode", "first_to_100" if sel_rid == 1 else "top3_gt_100_end")) if r_info else ("first_to_100" if sel_rid == 1 else "top3_gt_100_end")
-    base_q = int(r_info["base_phone_quota"]) if r_info else (2 if sel_rid == 1 else 3)
+    r_mult = float(r_info["multiplier"]) if r_info else (1.33 if sel_rid in (1, 3) else 1.00)
+    strict_gt = bool(r_info.get("strict_gt_start", sel_rid in (2, 3))) if r_info else (sel_rid in (2, 3))
+    award_mode = str(r_info.get("award_mode", "first_to_100" if sel_rid == 1 else "top_n_gt_100_end")) if r_info else ("first_to_100" if sel_rid == 1 else "top_n_gt_100_end")
+    base_q = int(r_info["base_phone_quota"]) if r_info else (2 if sel_rid == 1 else (3 if sel_rid == 2 else 4))
     eff_q = int(r_info.get("effective_phone_quota", base_q)) if r_info else base_q
     claimed_q = int(r_info.get("phones_claimed_count", 0)) if r_info else 0
     r_status = r_info.get("status", "active" if sel_rid == 1 else "upcoming") if r_info else ("active" if sel_rid == 1 else "upcoming")
 
     status_badge = "🔥 進行中" if r_status == "active" else ("✅ 已結算封存" if r_status == "completed" else "⏳ 尚未開賽")
-    thr_txt = "高於起始碼（超過 1.00 倍）" if strict_gt else f"起始碼 {r_mult:.2f} 倍"
+    if strict_gt and abs(r_mult - 1.00) < 1e-6:
+        thr_txt = "高於起始碼（> 1.00 倍）"
+    elif strict_gt:
+        thr_txt = f"高於起始碼 {r_mult:.2f} 倍（> {r_mult:.2f} 倍）"
+    else:
+        thr_txt = f"起始碼 {r_mult:.2f} 倍"
     phone_rule_txt = "先達 100 分先領" if award_mode == "first_to_100" else f"須超過 100 分且最後一天取最高前 {eff_q} 名"
 
     st.markdown(
@@ -719,6 +774,7 @@ else:
         unsafe_allow_html=True,
     )
 
+    df_board = pd.DataFrame()
     if r_status == "upcoming":
         st.info(
             f"📅 **{r_name}** 將於 **{r_start}** 正式開賽！單場結束計分牌 **{thr_txt}** 即可得分；手機名額固定 **{eff_q} 支**（**{phone_rule_txt}**，同分依當輪高階場次比序）。上一輪扣完 100 分後淨積分**超過 50 分**玩家將自動帶入 **10% 保留分**，並重新計算本輪前 10 位達標 50 分抵用券名單。"
@@ -738,10 +794,10 @@ else:
                 amt = ladder[l_idx] if l_idx < len(ladder) else ladder[-1]
                 p_txt = f"${amt:,}（50%現金 + 50%錦標賽基金）"
             prev_rows.append(f"<tr class='top-row'><td>第 {idx_p} 名</td><td class='prize-col'>{html.escape(p_txt)}</td></tr>")
-        st.subheader(f"💰 {r_name} LEADERBOARD 獎勵結構預覽（第 {start_rk}~10 名獎金＋未領完遞補保底 $4,000）")
+        st.subheader(f"💰 {r_name} LEADERBOARD 獎勵結構預覽（第 {start_rk}~10 名獎金｜手機未送出不跨輪順延，直接於本輪遞補保底 $4,000）")
         st.markdown(
             '<div class="pp-table-wrap"><table class="pp-table"><thead><tr>'
-            '<th>排行榜名次</th><th>對應獎項（若手機未領完，扣除已領機者依序自首筆獎金遞補發放）</th>'
+            '<th>排行榜名次</th><th>對應獎項（本輪手機未送完不順延下輪，扣除手機得主後依序自首筆獎金遞補發放）</th>'
             '</tr></thead><tbody>' + "".join(prev_rows) + '</tbody></table></div>',
             unsafe_allow_html=True,
         )
@@ -872,15 +928,19 @@ else:
                 '</tr></thead><tbody>' + "".join(rows_html) + '</tbody></table></div>'
             )
             st.markdown(table_html, unsafe_allow_html=True)
-            st.caption("💡 排行榜獎金皆為 **50%現金 + 50%錦標賽基金**；若本輪手機未領完，扣除已領手機者由名次依序自最高獎金遞補發放（尾端保底 $4,000）。")
+            st.caption("💡 排行榜獎金皆為 **50%現金 + 50%錦標賽基金**；若本輪手機未送出，**手機名額不順延至下一輪**，直接於本輪扣除手機得主後依名次自最高獎金遞補發放（尾端保底 $4,000）。")
 
-        # ==============================================================================
-        # 每輪獨立計算：前 10 位先抵達 50 分的玩家｜全額抵用券領取名單
-        # ==============================================================================
-        st.divider()
-        st.subheader(f"🎁 {r_name}搶先達標賞｜前 10 位抵達 50 分（各領 3 張全額抵用券）")
-        st.caption("每輪獨立重新計算！依系統結算之「該輪首次累積達 50 分營業日」先後排序，同日達標者以達標當日積分高者優先。")
+    # ==============================================================================
+    # 每輪獨立計算：前 10 位先抵達 50 分的玩家｜全額抵用券領取名單（含未開賽輪次預覽）
+    # ==============================================================================
+    st.divider()
+    st.subheader(f"🎁 {r_name}搶先達標賞｜前 10 位抵達 50 分（各領 3 張全額抵用券）")
+    st.caption("每輪獨立重新計算！依系統結算之「該輪首次累積達 50 分營業日」先後排序，同日達標者以達標當日積分高者優先。")
 
+    if r_status == "upcoming":
+        st.info(f"⏳ **{r_name}** 將於 **{r_start}** 開賽並從 0 重新起算！開賽後前 10 位累積達 50 分之選手將即時顯示於此。")
+        st.caption(f"{r_name}目前已搶先達標：**0 / 10** 位")
+    else:
         q50_records = r_info.get("qualified_50", []) if r_info else []
         if q50_records:
             q_rows_html = []
@@ -899,7 +959,7 @@ else:
                     f"</tr>"
                 )
             q_cnt = len(q50_records[:10])
-        else:
+        elif not df_board.empty:
             if "達標50分日期" in df_board.columns:
                 qualified_df = df_board[
                     (df_board["達標50分日期"].notna())
@@ -930,9 +990,13 @@ else:
                     f"</tr>"
                 )
             q_cnt = len(q_rows_html)
+        else:
+            q_rows_html = []
+            q_cnt = 0
 
         if q_cnt == 0:
             st.info(f"{r_name}目前尚未有玩家累積達 50 分，敬請期待首位達標選手誕生！")
+            st.caption(f"{r_name}目前已搶先達標：**0 / 10** 位")
         else:
             q_table_html = (
                 '<div class="pp-table-wrap"><table class="pp-table"><thead><tr>'
@@ -942,22 +1006,44 @@ else:
             st.markdown(q_table_html, unsafe_allow_html=True)
             st.caption(f"{r_name}目前已搶先達標：**{q_cnt} / 10** 位")
 
-        # ==============================================================================
-        # 手機領取資格恭賀專區（依當輪實際名額 2 / 3 / 4+順延 動態渲染卡片 + 照片）
-        # ==============================================================================
-        round_winners = r_info.get("winners", []) if r_info else load_winners()
-        st.divider()
-        st.subheader(f"🎊 {r_name}手機領取資格恭賀名單（最速達標 100 分｜名額 {eff_q} 支）")
+    # ==============================================================================
+    # 手機領取資格恭賀專區（首輪2支／次輪3支／三輪4支：含未開賽輪次虛位以待賀卡預覽）
+    # ==============================================================================
+    round_winners = r_info.get("winners", []) if r_info else (load_winners() if sel_rid == 1 else [])
+    prov_winners = r_info.get("provisional_winners", []) if r_info else []
+    display_winners = round_winners if round_winners else prov_winners
 
-        medals = ["🥇", "🥈", "🥉", "🏅", "🎖️", "🏆", "💎", "👑", "🌟"]
-        cn_nums = ["一", "二", "三", "四", "五", "六", "七", "八", "九"]
-        cards_html = []
-        for slot_i in range(eff_q):
-            m_icon = medals[slot_i] if slot_i < len(medals) else "🏅"
+    st.divider()
+    if award_mode == "first_to_100":
+        st.subheader(f"🎊 {r_name}手機領取資格恭賀名單（最速達標 100 分｜名額 {eff_q} 支，未送出不順延下輪）")
+    else:
+        st.subheader(f"🎊 {r_name}手機得主名單（超過 100 分且最後一天最高前 {eff_q} 名｜名額 {eff_q} 支，未送出不順延下輪）")
+
+    medals = ["🥇", "🥈", "🥉", "🏅", "🎖️", "🏆", "💎", "👑", "🌟"]
+    cn_nums = ["一", "二", "三", "四", "五", "六", "七", "八", "九"]
+    cards_html = []
+    for slot_i in range(eff_q):
+        m_icon = medals[slot_i] if slot_i < len(medals) else "🏅"
+        if award_mode == "first_to_100":
             n_lbl = f"第{cn_nums[slot_i]}位領取" if slot_i < len(cn_nums) else f"第{slot_i + 1}位領取"
-            w_item = round_winners[slot_i] if slot_i < len(round_winners) else None
-            cards_html.append(_winner_card_html(m_icon, n_lbl, w_item, slot_i == 0, round_name=r_name))
+            empty_msg = (
+                f"將於 {r_start} 開賽｜最速達標 100 分前 {eff_q} 名領取（未送出不順延下輪）"
+                if r_status == "upcoming"
+                else f"{r_name}尚未有玩家核銷此名額（未送出將由本輪獎金遞補，不順延下輪）"
+            )
+        else:
+            n_lbl = f"手機席次 No.{slot_i + 1}"
+            if r_status == "upcoming":
+                empty_msg = f"將於 {r_start} 開賽｜須超過 100 分並於最後一天排名前 {eff_q} 名（未送出不順延下輪）"
+            elif r_status == "completed":
+                empty_msg = f"{r_name}結算未滿額（已由本輪排行榜獎金遞補，不順延下輪）"
+            else:
+                empty_msg = f"須超過 100 分並於最後一天排名前 {eff_q} 名（未送出不順延下輪）"
+        w_item = display_winners[slot_i] if slot_i < len(display_winners) else None
+        cards_html.append(
+            _winner_card_html(m_icon, n_lbl, w_item, slot_i == 0, round_name=r_name, empty_hint=empty_msg)
+        )
 
-        st.markdown('<div class="winner-grid">' + "".join(cards_html) + '</div>', unsafe_allow_html=True)
+    st.markdown('<div class="winner-grid">' + "".join(cards_html) + '</div>', unsafe_allow_html=True)
 
 st.markdown('<div class="pp-footer">♠️ ♦️ ♣️ ♥️ PRO POKER 撲洛德州撲克競技俱樂部</div>', unsafe_allow_html=True)

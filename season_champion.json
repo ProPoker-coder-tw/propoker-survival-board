@@ -8,5 +8,8 @@
     "6600": 1,
     "3400": 53,
     "1200": 0
-  }
+  },
+  "is_season_end": false,
+  "end_date": "2027-04-08",
+  "photo_path": "assets/winners/season_champion.jpg"
 }
