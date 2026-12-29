@@ -27,6 +27,16 @@ TIER_RULES = [
     (21500, 300000, 2.5, 3, 2.5),
 ]
 
+# 手動刪除／作廢排除鍵：(所屬營業日, 賽事名稱, 會員編號, 會員姓名)
+DELETED_CHIP_KEYS: Set[Tuple[str, str, str, str]] = {
+    ("2026-12-13", "3400 限時錦標賽#2", "308100", "游智凱"),
+    ("2026-12-13", "3400 限時錦標賽#2", "385575", "Yang Brian"),
+    ("2026-12-14", "3400 限時錦標賽#4", "308100", "游智凱"),
+    ("2026-12-14", "3400 限時錦標賽#1", "308100", "游智凱"),
+    ("2026-12-19", "3400 限時錦標賽#3", "385575", "Yang Brian"),
+    ("2026-12-19", "3400 限時錦標賽#2", "385575", "Yang Brian"),
+}
+
 
 def build_rounds() -> List[dict]:
     specs = [
@@ -136,7 +146,7 @@ def classify_suggestion(mid: str, prize: float, threshold: int, excl_ids: Set[st
 
 
 # ==============================================================================
-# 3. 同步 ending_chips.csv（統一日期格式、去重、保留既有填寫與手動加分）
+# 3. 同步 ending_chips.csv（統一日期格式、去重、防舊列回生、保留既有填寫與手動加分）
 # ==============================================================================
 def sync_ending_chips_from_records(folder: Path, excl_ids: Set[str]) -> pd.DataFrame:
     chips_path = folder / "ending_chips.csv"
@@ -149,6 +159,7 @@ def sync_ending_chips_from_records(folder: Path, excl_ids: Set[str]) -> pd.DataF
     existing_df = pd.DataFrame(columns=cols)
     saved_map: Dict[Tuple[str, str, str, str], Tuple] = {}
     existing_keys: Set[Tuple[str, str, str, str]] = set()
+    skipped_deleted = 0
 
     if chips_path.exists():
         try:
@@ -170,6 +181,10 @@ def sync_ending_chips_from_records(folder: Path, excl_ids: Set[str]) -> pd.DataF
                 continue
 
             key4 = (biz, ev, mid, pname)
+            if key4 in DELETED_CHIP_KEYS:
+                skipped_deleted += 1
+                continue
+
             if key4 in existing_keys:
                 old_c, old_b, old_rs = saved_map[key4]
                 new_c = r.get("實際結束計分牌", "")
@@ -234,6 +249,8 @@ def sync_ending_chips_from_records(folder: Path, excl_ids: Set[str]) -> pd.DataF
                 continue
 
             key4 = (biz, ev, mid, pname)
+            if key4 in DELETED_CHIP_KEYS:
+                continue
             if key4 in existing_keys or key4 in seen_rec:
                 continue
             seen_rec.add(key4)
@@ -258,6 +275,9 @@ def sync_ending_chips_from_records(folder: Path, excl_ids: Set[str]) -> pd.DataF
                 "獎金反推預估碼": est,
                 "系統初篩建議": sug,
             })
+
+    if skipped_deleted:
+        print(f"[排除回生] 已跳過 {skipped_deleted} 筆指定刪除的舊紀錄")
 
     if new_rows:
         print(f"[補齊] 新增 {len(new_rows)} 筆初始報名場次至 ending_chips.csv")
@@ -534,10 +554,13 @@ def sync_xlsx_milestones(xlsx_path: Path, board_df: pd.DataFrame):
 
     col_map = {}
     cur_max = ws.max_column
-    for nc in ("所屬輪次", "達標50分日期", "達標100分日期"):
+    for nc in (
+        "目前排名", "所屬輪次", "本輪實得積分", "本輪核銷扣分",
+        "本輪目前淨積分", "全季原始總積分", "達標50分日期", "達標100分日期",
+    ):
         if nc in headers:
             col_map[nc] = headers.index(nc) + 1
-        else:
+        elif nc in ("所屬輪次", "達標50分日期", "達標100分日期"):
             cur_max += 1
             col_map[nc] = cur_max
             ws.cell(3, cur_max, nc)
@@ -547,9 +570,22 @@ def sync_xlsx_milestones(xlsx_path: Path, board_df: pd.DataFrame):
         pid = str(ws.cell(r, ply_col).value or "").strip()
         if pid in lookup:
             info = lookup[pid]
-            ws.cell(r, col_map["所屬輪次"], info.get("所屬輪次", "首輪"))
-            ws.cell(r, col_map["達標50分日期"], info.get("達標50分日期", ""))
-            ws.cell(r, col_map["達標100分日期"], info.get("達標100分日期", ""))
+            if "目前排名" in col_map:
+                ws.cell(r, col_map["目前排名"], int(info.get("目前排名", r - 3)))
+            if "所屬輪次" in col_map:
+                ws.cell(r, col_map["所屬輪次"], info.get("所屬輪次", "首輪"))
+            if "本輪實得積分" in col_map:
+                ws.cell(r, col_map["本輪實得積分"], info.get("本輪實得積分", 0))
+            if "本輪核銷扣分" in col_map:
+                ws.cell(r, col_map["本輪核銷扣分"], info.get("本輪核銷扣分", 0))
+            if "本輪目前淨積分" in col_map:
+                ws.cell(r, col_map["本輪目前淨積分"], info.get("本輪目前淨積分", 0))
+            if "全季原始總積分" in col_map:
+                ws.cell(r, col_map["全季原始總積分"], info.get("全季原始總積分", 0))
+            if "達標50分日期" in col_map:
+                ws.cell(r, col_map["達標50分日期"], info.get("達標50分日期", ""))
+            if "達標100分日期" in col_map:
+                ws.cell(r, col_map["達標100分日期"], info.get("達標100分日期", ""))
     wb.save(xlsx_path)
 
 
@@ -632,6 +668,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                 "本輪實得積分": base_scores[p],
                 "本輪核銷扣分": ded,
                 "本輪目前淨積分": net,
+                "全季原始總積分": raw_round,
                 "達標50分日期": reach_50[p],
                 "達標100分日期": reach_100[p],
             })
@@ -642,7 +679,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
             keep_cols = [
                 c for c in [
                     "系統歸戶編號", "HyperPoker ID", "Pokerfans ID",
-                    "本輪參賽場次", "三輪參賽場次", "全季原始總積分",
+                    "本輪參賽場次", "三輪參賽場次",
                     "本輪已領手機", "衝刺狀態提示", "榜單更新時間",
                 ]
                 if c in existing.columns
