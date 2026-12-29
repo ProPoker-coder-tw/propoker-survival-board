@@ -14,7 +14,7 @@ import openpyxl
 import pandas as pd
 
 # ==============================================================================
-# 1. 三輪賽制與海報計分規則設定
+# 1. 三輪賽制與海報計分規則設定（v2：次輪高於起始碼、次/三輪最後一天破百前三名領機）
 # ==============================================================================
 SEASON_START = datetime.strptime("2026-12-10", "%Y-%m-%d").date()
 CARRYOVER_THRESHOLD = 50.0
@@ -38,7 +38,7 @@ DEFAULT_ADMIN_FEE = {
     21500: 1500,
 }
 
-# 海報每輪前十名排行榜獎金階梯（50%現金 + 50%錦標賽基金；未領完手機時扣除已領機者依序遞補，尾端保底最後一筆 $4,000）
+# 每輪前十名排行榜獎金階梯（50%現金 + 50%錦標賽基金；未領滿手機名額時扣除得主依序遞補，尾端保底 $4,000，不跨輪順延手機）
 ROUND_PRIZE_LADDERS: Dict[int, List[int]] = {
     1: [20000, 15000, 12000, 10000, 8000, 6000, 4000, 4000],
     2: [15000, 12000, 10000, 8000, 6000, 4000, 4000],
@@ -57,14 +57,17 @@ DELETED_CHIP_KEYS: Set[Tuple[str, str, str, str]] = {
 
 
 def build_rounds() -> List[dict]:
+    # 首輪：1.33倍，先達100分先領（上限2支）
+    # 次輪：高於起始碼即可（超過起始碼），須超過100分且於最後一天取最高前3名（上限3支）
+    # 三輪：恢復1.33倍，須超過100分且於最後一天取最高前3名（上限3支）
     specs = [
-        (1, "首輪", 1.33, 2),
-        (2, "次輪", 1.50, 3),
-        (3, "三輪", 1.50, 4),
+        (1, "首輪", 1.33, 2, False, "first_to_100"),
+        (2, "次輪", 1.00, 3, True,  "top3_gt_100_end"),
+        (3, "三輪", 1.33, 3, False, "top3_gt_100_end"),
     ]
     rounds = []
     cur = SEASON_START
-    for rid, name, mult, phones in specs:
+    for rid, name, mult, phones, strict_gt, award_mode in specs:
         end = cur + timedelta(days=39)
         rounds.append({
             "round_id": rid,
@@ -73,6 +76,8 @@ def build_rounds() -> List[dict]:
             "end_date": end.strftime("%Y-%m-%d"),
             "multiplier": mult,
             "phone_quota": phones,
+            "strict_gt_start": strict_gt,
+            "award_mode": award_mode,
         })
         cur = end + timedelta(days=1)
     return rounds
@@ -143,10 +148,20 @@ def get_tier_rule(tier: int) -> Tuple[int, float, int, float]:
     return 100000, 2.5, 3, 2.5
 
 
-def event_threshold(ev_name: str, mult: float, raw_tier=None) -> int:
+def event_threshold(ev_name: str, mult: float, raw_tier=None, strict_gt_start: bool = False) -> int:
     tier = detect_tier(ev_name, raw_tier)
     start_chips, _, _, _ = get_tier_rule(tier)
+    if strict_gt_start:
+        return int(start_chips) + 1
     return int(round(start_chips * mult))
+
+
+def is_chips_passed(chips: float, start_chips: int, mult: float, strict_gt_start: bool = False) -> Tuple[bool, int]:
+    """判定單場計分牌是否過關，回傳 (是否過關, 門檻顯示值)"""
+    if strict_gt_start:
+        return (chips > float(start_chips)), int(start_chips) + 1
+    thr = int(round(start_chips * mult))
+    return (thr > 0 and chips >= float(thr)), thr
 
 
 def load_exclusion_ids(xlsx_path: Path) -> Set[str]:
@@ -189,10 +204,10 @@ def _copy_row_style(ws, src_row: int, dst_row: int, max_col: int) -> None:
             dst_c.number_format = src_c.number_format
 
 
-def get_round_prize_list(round_id: int, claimed_phones_count: int, total_slots: int = 10) -> List[int]:
-    """依該輪已領手機人數動態計算前 10 名剩餘名額之現金+基金獎勵清單（尾端以最低獎金 $4,000 遞補）"""
+def get_round_prize_list(round_id: int, phone_slots_taken: int, total_slots: int = 10) -> List[int]:
+    """依該輪手機佔用名額動態計算前 10 名剩餘名額之現金+基金獎勵清單（尾端以最低獎金 $4,000 遞補）"""
     ladder = ROUND_PRIZE_LADDERS.get(round_id, ROUND_PRIZE_LADDERS[1])
-    cash_slots = max(0, total_slots - int(claimed_phones_count))
+    cash_slots = max(0, total_slots - int(phone_slots_taken))
     return [ladder[i] if i < len(ladder) else ladder[-1] for i in range(cash_slots)]
 
 
@@ -273,7 +288,7 @@ def sync_ending_chips_from_records(folder: Path, excl_ids: Set[str]) -> pd.DataF
             row_dict["會員姓名"] = pname
 
             r_cfg = next((x for x in ROUNDS if x["start_date"] <= biz <= x["end_date"]), ROUNDS[0])
-            thr = event_threshold(ev, r_cfg["multiplier"])
+            thr = event_threshold(ev, r_cfg["multiplier"], strict_gt_start=r_cfg.get("strict_gt_start", False))
             prize = _safe_float(row_dict.get("基本獎金", 0), 0.0)
             row_dict["當輪達標門檻"] = thr
             row_dict["獎金反推預估碼"] = int(round(prize * PRIZE_TO_CHIP_RATIO)) if prize > 0 else 0
@@ -324,7 +339,7 @@ def sync_ending_chips_from_records(folder: Path, excl_ids: Set[str]) -> pd.DataF
             seen_rec.add(key4)
 
             r_cfg = next((x for x in ROUNDS if x["start_date"] <= biz <= x["end_date"]), ROUNDS[0])
-            thr = event_threshold(ev, r_cfg["multiplier"])
+            thr = event_threshold(ev, r_cfg["multiplier"], strict_gt_start=r_cfg.get("strict_gt_start", False))
             prize = _safe_float(r.get("獲獎金額", 0), 0.0)
             est = int(round(prize * PRIZE_TO_CHIP_RATIO)) if prize > 0 else 0
             sug = classify_suggestion(mid, prize, thr, excl_ids)
@@ -392,12 +407,12 @@ def load_records_fee_map(folder: Path) -> Dict[Tuple[str, str, str], float]:
 
 
 def load_records_detail_maps(folder: Path):
-    """彙總同場累計實收行政費與總買入組數（優先以含會員編號之 4 鍵對齊，避免同名不同人混淆）"""
+    """彙總同場累計實收行政費與總買入組數（僅對跨檔完全相同列去重，保留同分鐘多次重入）"""
     fee_map_4: Dict[Tuple[str, str, str, str], float] = {}
     fee_map_3: Dict[Tuple[str, str, str], float] = {}
     buyin_map_4: Dict[Tuple[str, str, str, str], int] = {}
     buyin_map_3: Dict[Tuple[str, str, str], int] = {}
-    seen_raw_rows: Set[Tuple] = set()
+    seen_file_row_counts: Dict[Tuple, int] = {}
 
     for f in sorted(folder.glob("member-tournament-records_*.csv")):
         try:
@@ -406,6 +421,7 @@ def load_records_detail_maps(folder: Path):
             df = pd.read_csv(f, encoding="cp950", errors="ignore")
         if df.empty:
             continue
+        local_counts: Dict[Tuple, int] = {}
         for _, r in df.iterrows():
             dt_raw = str(r.get("賽事日期時間", "")).strip()
             biz = to_biz_date(dt_raw)
@@ -416,10 +432,11 @@ def load_records_detail_maps(folder: Path):
             etype = str(r.get("入桌類型", "")).strip()
             if not biz or not ev or not pname:
                 continue
-            dedup_sig = (dt_raw, ev, mid, pname, reg_time, etype)
-            if dedup_sig in seen_raw_rows:
+            base_sig = (dt_raw, ev, mid, pname, reg_time, etype)
+            local_counts[base_sig] = local_counts.get(base_sig, 0) + 1
+            occ_idx = local_counts[base_sig]
+            if occ_idx <= seen_file_row_counts.get(base_sig, 0):
                 continue
-            seen_raw_rows.add(dedup_sig)
 
             fee = _safe_float(r.get("實收行政費", 0), 0.0)
             grp_cnt = max(1, int(_safe_float(r.get("報名組數", 1), 1.0)))
@@ -430,6 +447,10 @@ def load_records_detail_maps(folder: Path):
             k3 = (biz, ev, pname)
             fee_map_3[k3] = fee_map_3.get(k3, 0.0) + fee
             buyin_map_3[k3] = buyin_map_3.get(k3, 0) + grp_cnt
+
+        for sig_k, cnt_v in local_counts.items():
+            seen_file_row_counts[sig_k] = max(seen_file_row_counts.get(sig_k, 0), cnt_v)
+
     return fee_map_4, fee_map_3, buyin_map_4, buyin_map_3
 
 
@@ -448,7 +469,6 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
     h5 = [str(ws5.cell(3, c).value or "").strip() for c in range(1, ws5.max_column + 1)] if ws5 else []
     idx5 = {name: i + 1 for i, name in enumerate(h5)} if ws5 else {}
 
-    # 建立玩家歸戶註冊表（支援自動為新玩家編配 PLY 編號）
     mid_to_pid: Dict[str, str] = {}
     name_to_pid: Dict[str, str] = {}
     pid_to_hp: Dict[str, str] = {}
@@ -525,7 +545,6 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
             chip_map_4[(biz, ev, mid, pname)] = parsed_val
         chip_map_3[(biz, ev, pname)] = parsed_val
 
-        # 自動將新營業日／新場次追加進 3_全期單場去重明細
         already_in_ws3 = ((biz, ev, mid, pname) in ws3_seen_4) if mid else ((biz, ev, pname) in ws3_seen_3)
         if not already_in_ws3 and (biz, ev, pname) not in ws3_seen_3:
             pid = (mid_to_pid.get(mid) if mid else None) or name_to_pid.get(pname)
@@ -544,9 +563,10 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
             tier = detect_tier(ev)
             r_cfg = next((x for x in ROUNDS if x["start_date"] <= biz <= x["end_date"]), None)
             mult = r_cfg["multiplier"] if r_cfg else 1.33
+            strict_gt = r_cfg.get("strict_gt_start", False) if r_cfg else False
             rname = r_cfg["name"] if r_cfg else "非活動期間"
             start_chips, _, _, _ = get_tier_rule(tier)
-            thr = int(round(start_chips * mult))
+            _, thr = is_chips_passed(0.0, start_chips, mult, strict_gt_start=strict_gt)
 
             k4 = (biz, ev, mid, pname)
             k3 = (biz, ev, pname)
@@ -610,11 +630,11 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
 
         r_cfg = next((x for x in ROUNDS if x["start_date"] <= biz <= x["end_date"]), None)
         mult = r_cfg["multiplier"] if r_cfg else 1.33
+        strict_gt = r_cfg.get("strict_gt_start", False) if r_cfg else False
         rname = r_cfg["name"] if r_cfg else "非活動期間"
 
         tier = detect_tier(ev, ws3.cell(r, idx3["參賽級別"]).value if "參賽級別" in idx3 else None)
         start_chips, tier_base_pt, _, _ = get_tier_rule(tier)
-        thr = int(round(start_chips * mult))
 
         key4 = (biz, ev, mid, pname)
         key3 = (biz, ev, pname)
@@ -628,6 +648,8 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
                 ws3.cell(r, idx3["實際結束計分牌"], int(chips) if chips % 1 == 0 else chips)
         else:
             chips = _safe_float(ws3.cell(r, idx3["實際結束計分牌"]).value, 0.0)
+
+        passed, thr = is_chips_passed(chips, start_chips, mult, strict_gt_start=strict_gt)
 
         fee_sheet = _safe_float(ws3.cell(r, idx3["同場累計行政費"]).value, 0.0) if "同場累計行政費" in idx3 else 0.0
         if mid and key4 in fee_map_4:
@@ -661,7 +683,6 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
             hint = "未付行政費（0分）"
         else:
             paid_event = True
-            passed = (thr > 0 and chips >= thr)
             status = "達標" if passed else "未達"
             base_pt = tier_base_pt if passed else 0.0
             hint = "結束碼=0（請確認是否淘汰）" if chips <= 0 else "正常"
@@ -703,7 +724,6 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
         agg["base_sum"] = round(agg["base_sum"] + base_pt, 2)
         agg["card_sum"] = round(agg["card_sum"] + card_pt, 2)
 
-    # 更新並自動擴充 4_每日營業日彙總
     ws4 = wb["4_每日營業日彙總"]
     h4 = [str(ws4.cell(3, c).value or "").strip() for c in range(1, ws4.max_column + 1)]
     idx4 = {name: i + 1 for i, name in enumerate(h4)}
@@ -776,7 +796,6 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
         if "當日營業日實得總分" in idx4:
             ws4.cell(r, idx4["當日營業日實得總分"], total_day)
 
-    # 自動將新玩家追加進 5_每日公告排行榜
     if ws5 and "系統歸戶編號" in idx5:
         new_pids = sorted(non_excl_pids - ws5_pids)
         for pid in new_pids:
@@ -802,7 +821,7 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
 
 
 # ==============================================================================
-# 5. 領機登記表、輪次結算（做法 A：領機即扣 100 分＋未發完順延）與季末總積分王
+# 5. 領機判定、輪末扣 100 分後超過 50 分保留 10%、同分高階場次比序
 # ==============================================================================
 def load_phone_claims(folder: Path) -> pd.DataFrame:
     path = folder / "phone_claims.csv"
@@ -821,7 +840,6 @@ def load_phone_claims(folder: Path) -> pd.DataFrame:
             df[c] = ""
     df["round_id"] = pd.to_numeric(df["round_id"], errors="coerce").fillna(0).astype(int)
     df["claimed"] = pd.to_numeric(df["claimed"], errors="coerce").fillna(0).astype(int)
-    # 做法 A：預設 deduct_on_round_end = 0（登記領機當下立刻扣 100 分；若填 1 則等輪末才扣）
     df["deduct_on_round_end"] = pd.to_numeric(df["deduct_on_round_end"], errors="coerce").fillna(0).astype(int)
     return df
 
@@ -833,7 +851,7 @@ def resolve_round_claims(
     id_to_pid: Dict[str, str],
     name_to_pid: Dict[str, str],
 ) -> List[dict]:
-    """解析該輪有效領機名單（每人每輪限領 1 支，上限為當輪含順延之手機名額）"""
+    """解析 phone_claims.csv 中人工登記之領機紀錄（供首輪核銷或次/三輪上傳得主照片使用）"""
     if claims_df is None or claims_df.empty:
         return []
     sub = claims_df[(claims_df["round_id"] == round_id) & (claims_df["claimed"] == 1)]
@@ -869,6 +887,44 @@ def resolve_round_claims(
     return resolved
 
 
+def get_period_tier_counts(
+    xlsx_path: Path,
+    pids: Set[str],
+    start_date: str,
+    end_date: Optional[str] = None,
+) -> Dict[str, Dict[int, int]]:
+    """統計指定期間內各玩家之各級別有效付費場次數，供同分比序（21500 -> 11000 -> 6600 -> 3400 -> 1200）"""
+    tier_counts: Dict[str, Dict[int, int]] = {
+        pid: {21500: 0, 11000: 0, 6600: 0, 3400: 0, 1200: 0}
+        for pid in pids
+    }
+    if xlsx_path.exists():
+        try:
+            df3 = pd.read_excel(xlsx_path, sheet_name="3_全期單場去重明細", header=2)
+            for _, r in df3.iterrows():
+                pid = normalize_id(r.get("系統歸戶編號", ""))
+                if pid not in tier_counts:
+                    continue
+                biz = to_biz_date(r.get("所屬營業日", ""))
+                if not biz or biz < start_date:
+                    continue
+                if end_date and biz > end_date:
+                    continue
+                status = str(r.get("過關判定", "") or "").strip()
+                if status.startswith("內部排除") or status.startswith("未付行政費"):
+                    continue
+                ev = str(r.get("賽事名稱", "") or "").strip()
+                t = detect_tier(ev, r.get("參賽級別"))
+                tier_counts[pid][t] = tier_counts[pid].get(t, 0) + 1
+        except Exception:
+            pass
+    return tier_counts
+
+
+def get_season_tier_counts(xlsx_path: Path, pids: Set[str], cutoff_date: Optional[str] = None) -> Dict[str, Dict[int, int]]:
+    return get_period_tier_counts(xlsx_path, pids, start_date=ROUNDS[0]["start_date"], end_date=cutoff_date)
+
+
 def settle_round_end(
     round_scores: Dict[str, float],
     claims_df: pd.DataFrame,
@@ -902,41 +958,13 @@ def settle_round_end(
 
         deductions[pid] = round(deduct_now, 2)
         after_full_deduct = round(raw_score - total_round_deduct, 2)
-        # 海報規則：「達 50 分以上保留 10% 積分進下一輪」（>= 50.0）
+        # 確認規則：每輪都須扣完 100 分後，再去看有沒有「超過 50 分」，有超過才保留 10% 進下一輪
         carryovers[pid] = (
             round(after_full_deduct * CARRYOVER_RATE, 2)
-            if (is_round_end and after_full_deduct >= CARRYOVER_THRESHOLD)
+            if (is_round_end and after_full_deduct > CARRYOVER_THRESHOLD)
             else 0.0
         )
     return deductions, carryovers
-
-
-def get_season_tier_counts(xlsx_path: Path, pids: Set[str], cutoff_date: Optional[str] = None) -> Dict[str, Dict[int, int]]:
-    tier_counts: Dict[str, Dict[int, int]] = {
-        pid: {21500: 0, 11000: 0, 6600: 0, 3400: 0, 1200: 0}
-        for pid in pids
-    }
-    if xlsx_path.exists():
-        try:
-            df3 = pd.read_excel(xlsx_path, sheet_name="3_全期單場去重明細", header=2)
-            for _, r in df3.iterrows():
-                pid = normalize_id(r.get("系統歸戶編號", ""))
-                if pid not in tier_counts:
-                    continue
-                biz = to_biz_date(r.get("所屬營業日", ""))
-                if not biz or biz < ROUNDS[0]["start_date"]:
-                    continue
-                if cutoff_date and biz > cutoff_date:
-                    continue
-                status = str(r.get("過關判定", "") or "").strip()
-                if status.startswith("內部排除") or status.startswith("未付行政費"):
-                    continue
-                ev = str(r.get("賽事名稱", "") or "").strip()
-                t = detect_tier(ev, r.get("參賽級別"))
-                tier_counts[pid][t] = tier_counts[pid].get(t, 0) + 1
-        except Exception:
-            pass
-    return tier_counts
 
 
 def compute_season_champion(
@@ -976,7 +1004,6 @@ def sync_xlsx_milestones(
     active_round_name: str = "首輪",
     cutoff_date: str = "",
 ):
-    """將目前輪次排行榜依名次 1..N 完整排序寫回 5_每日公告排行榜，確保 Excel 與雲端 CSV 完全一致"""
     if not xlsx_path.exists() or board_df.empty or "系統歸戶編號" not in board_df.columns:
         return
     wb = openpyxl.load_workbook(xlsx_path)
@@ -1032,7 +1059,7 @@ def sync_xlsx_milestones(
 
 
 # ==============================================================================
-# 6. 主流程（三輪動態獎金遞補、每輪獨立前10位50分、未領手機順延、跨輪歷史匯出）
+# 6. 主流程
 # ==============================================================================
 def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
     xlsx_path = folder / "絕地求生挑戰賽_Python自動戰報.xlsx"
@@ -1056,7 +1083,6 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
     if cutoff_date:
         df_daily = df_daily[df_daily["營業日"] <= cutoff_date].copy()
 
-    # 讀取 5_每日公告排行榜 玩家基本資料（ID 與姓名對照）
     s5_meta: Dict[str, dict] = {}
     id_to_pid: Dict[str, str] = {}
     name_to_pid: Dict[str, str] = {}
@@ -1105,13 +1131,14 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
     active_round_name = "首輪"
     active_winners_payload: List[dict] = []
     rounds_history_payload: List[dict] = []
-    rollover_phones = 0
 
     for r_cfg in ROUNDS:
         rid, rname = r_cfg["round_id"], r_cfg["name"]
         s_date, e_date = r_cfg["start_date"], r_cfg["end_date"]
         base_quota = int(r_cfg["phone_quota"])
-        effective_quota = base_quota + rollover_phones
+        effective_quota = base_quota  # 取消跨輪順延，每輪獨立名額（2 / 3 / 3），空缺直接由當輪前10名獎金遞補
+        strict_gt = bool(r_cfg.get("strict_gt_start", False))
+        award_mode = str(r_cfg.get("award_mode", "first_to_100"))
 
         r_df = df_daily[(df_daily["營業日"] >= s_date) & (df_daily["營業日"] <= e_date)].sort_values(["營業日", "系統歸戶編號"])
         has_started = bool(latest_date >= s_date)
@@ -1119,7 +1146,6 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
         round_status = "completed" if is_round_end else ("active" if has_started else "upcoming")
 
         if not has_started:
-            # 尚未開賽之未來輪次：預先建立獎金階梯與名額預覽供網頁切換查看
             preview_prizes = get_round_prize_list(rid, effective_quota, total_slots=10)
             rounds_history_payload.append({
                 "round_id": rid,
@@ -1127,8 +1153,10 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                 "start_date": s_date,
                 "end_date": e_date,
                 "multiplier": r_cfg["multiplier"],
+                "strict_gt_start": strict_gt,
+                "award_mode": award_mode,
                 "base_phone_quota": base_quota,
-                "rollover_in": rollover_phones,
+                "rollover_in": 0,
                 "effective_phone_quota": effective_quota,
                 "phones_claimed_count": 0,
                 "status": "upcoming",
@@ -1159,12 +1187,16 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                     name_to_pid.setdefault(nn, pp)
         all_name_map.update(name_map)
 
+        round_end_clip = min(latest_date, e_date)
+        round_tier_counts = get_period_tier_counts(xlsx_path, set(players), start_date=s_date, end_date=round_end_clip)
+
         cum_scores = {p: float(prev_carryover.get(p, 0.0)) for p in players}
         base_scores = {p: 0.0 for p in players}
         round_games = {p: 0 for p in players}
         reach_50 = {p: (s_date if cum_scores[p] >= 50.0 else "") for p in players}
         reach_50_pts = {p: (cum_scores[p] if cum_scores[p] >= 50.0 else 0.0) for p in players}
-        reach_100 = {p: (s_date if cum_scores[p] >= 100.0 else "") for p in players}
+        threshold_100_check = (lambda sc: sc > 100.0) if award_mode == "top3_gt_100_end" else (lambda sc: sc >= 100.0)
+        reach_100 = {p: (s_date if threshold_100_check(cum_scores[p]) else "") for p in players}
 
         applied_mb: Set[Tuple[str, str]] = set()
         for d, grp in r_df.groupby("營業日", sort=True):
@@ -1190,16 +1222,58 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                 if not reach_50[p] and cum_scores[p] >= 50.0:
                     reach_50[p] = d
                     reach_50_pts[p] = cum_scores[p]
-                if not reach_100[p] and cum_scores[p] >= 100.0:
+                if not reach_100[p] and threshold_100_check(cum_scores[p]):
                     reach_100[p] = d
 
-        resolved_claims = resolve_round_claims(claims_df, rid, effective_quota, id_to_pid, name_to_pid)
+        manual_claims = resolve_round_claims(claims_df, rid, effective_quota, id_to_pid, name_to_pid)
+        manual_claim_by_pid = {c["pid"]: c for c in manual_claims}
+
+        def _round_tiebreak_key(pid_k: str, score_val: float):
+            tc = round_tier_counts.get(pid_k, {})
+            d100_str = reach_100.get(pid_k, "") or "9999-99-99"
+            return (
+                -round(score_val, 2),
+                -tc.get(21500, 0),
+                -tc.get(11000, 0),
+                -tc.get(6600, 0),
+                -tc.get(3400, 0),
+                -tc.get(1200, 0),
+                d100_str,
+                -round_games.get(pid_k, 0),
+                pid_k,
+            )
+
+        if award_mode == "top3_gt_100_end":
+            gt100_sorted = sorted(
+                [p for p in players if cum_scores.get(p, 0.0) > 100.0],
+                key=lambda p: _round_tiebreak_key(p, cum_scores.get(p, 0.0)),
+            )
+            provisional_phone_pids = gt100_sorted[:effective_quota]
+            if is_round_end:
+                resolved_claims = []
+                for p_win in provisional_phone_pids:
+                    mc = manual_claim_by_pid.get(p_win, {})
+                    resolved_claims.append({
+                        "pid": p_win,
+                        "player_name": name_map.get(p_win, p_win),
+                        "claim_date": mc.get("claim_date") or e_date,
+                        "deduct_on_round_end": 0,
+                        "photo_file": mc.get("photo_file", ""),
+                        "note": mc.get("note", f"{rname}結算破百前{effective_quota}名"),
+                    })
+            else:
+                resolved_claims = manual_claims
+        else:
+            resolved_claims = manual_claims
+            provisional_phone_pids = [c["pid"] for c in resolved_claims]
+
         claim_order_map = {item["pid"]: idx_c + 1 for idx_c, item in enumerate(resolved_claims)}
+        provisional_set = set(provisional_phone_pids)
+
         deductions, next_carryover = settle_round_end(
             cum_scores, claims_df, rid, is_round_end, resolved_claims=resolved_claims
         )
 
-        # 建立玩家列並按「做法 A」排序：已領本輪手機者置頂（依領機順序），其餘依本輪目前淨積分排序
         raw_rows = []
         for p in players:
             raw_round = round(cum_scores.get(p, 0.0), 2)
@@ -1210,12 +1284,25 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
 
             if claimed_flag >= 1:
                 if rid < 3:
-                    if net >= 50.0:
-                        tip = f"📱 已領本輪手機｜已達下輪10%保留門檻（預估保留 {net * 0.10:.2f} 分）"
+                    if net > 50.0:
+                        tip = f"📱 已獲本輪手機｜扣100分後超過50分（保留 {net * 0.10:.2f} 分進下輪）"
                     else:
-                        tip = f"📱 已領本輪手機｜距下輪10%保留門檻差 {max(0.0, 50.0 - net):.2f} 分"
+                        need_more = round(50.0 - net, 2)
+                        tip = f"📱 已獲本輪手機｜扣100分後需超過50分始保留（尚需超過 {need_more:.2f} 分）"
                 else:
-                    tip = "📱 已領本輪手機｜持續衝刺季末總積分王"
+                    tip = "📱 已獲本輪手機｜持續衝刺季末總積分王"
+            elif award_mode == "top3_gt_100_end":
+                if p in provisional_set:
+                    pos_idx = provisional_phone_pids.index(p) + 1
+                    tip = f"📱 已破百暫居手機區第 {pos_idx} 位（守住最後一天前{effective_quota}名即得機）"
+                elif net > 100.0:
+                    cutoff_3rd = cum_scores.get(provisional_phone_pids[-1], 100.0) if provisional_phone_pids else 100.0
+                    gap_top3 = max(0.0, round(cutoff_3rd - net, 2))
+                    tip = f"🔥 已超過100分｜距目前前{effective_quota}名手機線差 {gap_top3:.2f} 分"
+                elif net > 50.0:
+                    tip = f"已超過50分保留門檻｜距超過100分搶機門檻尚需超過 {max(0.0, 100.0 - net):.2f} 分"
+                else:
+                    tip = f"距50分門檻差 {max(0.0, 50.0 - net):.2f} 分"
             else:
                 if net >= 100.0:
                     tip = "🎉 已達標100分（請洽櫃檯核銷領手機）"
@@ -1248,22 +1335,22 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
             key=lambda x: (
                 0 if x["本輪已領手機"] >= 1 else 1,
                 x["_claim_order"],
-                -x["本輪目前淨積分"],
-                -x["本輪參賽場次"],
-                -x["全季原始總積分"],
-                x["系統歸戶編號"],
+                *_round_tiebreak_key(x["系統歸戶編號"], x["本輪目前淨積分"]),
             )
         )
 
-        # 動態分配該輪前 10 名排行榜獎金（扣除已領手機者依序從海報最高獎金遞補，尾端保底 $4,000）
-        cash_prizes = get_round_prize_list(rid, len(resolved_claims), total_slots=10)
+        phone_holder_pids = set(claim_order_map.keys()) if (award_mode == "first_to_100" or is_round_end or claim_order_map) else provisional_set
+        cash_prizes = get_round_prize_list(rid, len(phone_holder_pids), total_slots=10)
         cash_cursor = 0
         final_rows = []
         for rank_idx, item in enumerate(raw_rows, 1):
             row_clean = {k: v for k, v in item.items() if not k.startswith("_")}
             row_clean["目前排名"] = rank_idx
+            pid_cur = item["系統歸戶編號"]
             if item["本輪已領手機"] >= 1:
-                prize_label = "📱 頭獎手機（已領核銷）"
+                prize_label = "📱 頭獎手機（已核銷）"
+            elif pid_cur in phone_holder_pids:
+                prize_label = "📱 暫居手機資格（破百前3）"
             elif rank_idx <= 10 and cash_cursor < len(cash_prizes):
                 amt = cash_prizes[cash_cursor]
                 cash_cursor += 1
@@ -1288,7 +1375,6 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
         r_board = r_board[[c for c in col_order if c in r_board.columns]]
         latest_board = r_board
 
-        # 該輪獨立前 10 位達標 50 分玩家（依首次達標營業日先後 -> 達標當日累計分 -> 歸戶編號鎖定順位）
         q50_candidates = [
             x for x in raw_rows
             if x["達標50分日期"] and str(x["達標50分日期"]).strip() != ""
@@ -1309,7 +1395,6 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                 "reward": "3 張全額行政費抵用券",
             })
 
-        # 該輪已領手機恭賀名單
         round_winners = []
         for idx_w, c_item in enumerate(resolved_claims, 1):
             pid = c_item["pid"]
@@ -1343,10 +1428,13 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
             "start_date": s_date,
             "end_date": e_date,
             "multiplier": r_cfg["multiplier"],
+            "strict_gt_start": strict_gt,
+            "award_mode": award_mode,
             "base_phone_quota": base_quota,
-            "rollover_in": rollover_phones,
+            "rollover_in": 0,
             "effective_phone_quota": effective_quota,
             "phones_claimed_count": len(resolved_claims),
+            "provisional_phones_count": len(phone_holder_pids),
             "status": round_status,
             "active_cash_prizes": cash_prizes,
             "leaderboard": final_rows,
@@ -1354,15 +1442,9 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
             "winners": round_winners,
         })
 
-        # 若該輪已結束，未發完手機自動順延至下一輪，並結算 10% 保留分帶入下一輪
-        if is_round_end:
-            rollover_phones = max(0, effective_quota - len(resolved_claims))
-        else:
-            rollover_phones = 0
         prev_carryover = next_carryover
 
     if not latest_board.empty:
-        # 輸出 18 欄標準公告榜 CSV（維持與 publish_public_board.py 完全一致之欄位結構）
         csv_cols = [c for c in latest_board.columns if c != "本輪排行榜獎勵"]
         latest_board[csv_cols].to_csv(board_path, index=False, encoding="utf-8-sig")
         sync_xlsx_milestones(
@@ -1373,7 +1455,6 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
         )
         print(f"已更新排行榜：{board_path}（目前輪次：{active_round_name}｜截至：{latest_date}）")
 
-    # 計算季末總積分王完整排行榜（含同分比高階場次）
     tier_counts_all = get_season_tier_counts(xlsx_path, set(season_raw_totals.keys()), cutoff_date=latest_date)
     season_ranked_pids = sorted(
         season_raw_totals.keys(),

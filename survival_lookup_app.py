@@ -698,35 +698,41 @@ else:
     r_name = r_info["name"] if r_info else ("首輪" if sel_rid == 1 else ("次輪" if sel_rid == 2 else "三輪"))
     r_start = r_info["start_date"] if r_info else ("2026-12-10" if sel_rid == 1 else ("2027-01-19" if sel_rid == 2 else "2027-02-28"))
     r_end = r_info["end_date"] if r_info else ("2027-01-18" if sel_rid == 1 else ("2027-02-27" if sel_rid == 2 else "2027-04-08"))
-    r_mult = r_info["multiplier"] if r_info else (1.33 if sel_rid == 1 else 1.50)
-    base_q = int(r_info["base_phone_quota"]) if r_info else (2 if sel_rid == 1 else (3 if sel_rid == 2 else 4))
-    roll_q = int(r_info.get("rollover_in", 0)) if r_info else 0
+    r_mult = r_info["multiplier"] if r_info else (1.33 if sel_rid in (1, 3) else 1.00)
+    strict_gt = bool(r_info.get("strict_gt_start", sel_rid == 2)) if r_info else (sel_rid == 2)
+    award_mode = str(r_info.get("award_mode", "first_to_100" if sel_rid == 1 else "top3_gt_100_end")) if r_info else ("first_to_100" if sel_rid == 1 else "top3_gt_100_end")
+    base_q = int(r_info["base_phone_quota"]) if r_info else (2 if sel_rid == 1 else 3)
     eff_q = int(r_info.get("effective_phone_quota", base_q)) if r_info else base_q
     claimed_q = int(r_info.get("phones_claimed_count", 0)) if r_info else 0
     r_status = r_info.get("status", "active" if sel_rid == 1 else "upcoming") if r_info else ("active" if sel_rid == 1 else "upcoming")
 
     status_badge = "🔥 進行中" if r_status == "active" else ("✅ 已結算封存" if r_status == "completed" else "⏳ 尚未開賽")
-    roll_txt = f"（原定 {base_q} 支＋上輪順延 {roll_q} 支）" if roll_q > 0 else (f"（原定 {base_q} 支，未發完順延下輪）" if r_status != "upcoming" else f"（原定 {base_q} 支＋上輪未發完順延）")
+    thr_txt = "高於起始碼（超過 1.00 倍）" if strict_gt else f"起始碼 {r_mult:.2f} 倍"
+    phone_rule_txt = "先達 100 分先領" if award_mode == "first_to_100" else f"須超過 100 分且最後一天取最高前 {eff_q} 名"
 
     st.markdown(
         f'<div class="round-banner">'
         f'<strong>{html.escape(r_name)}｜{status_badge}</strong>　'
-        f'活動期間：{r_start} ～ {r_end} ｜ 達標門檻：起始碼 <strong>{r_mult:.2f} 倍</strong> ｜ '
-        f'本輪手機名額：<strong>{eff_q} 支</strong>{roll_txt}，目前已領 <strong>{claimed_q} 支</strong>'
+        f'活動期間：{r_start} ～ {r_end} ｜ 過關門檻：<strong>{html.escape(thr_txt)}</strong> ｜ '
+        f'手機名額：<strong>{eff_q} 支</strong>（{html.escape(phone_rule_txt)}，未滿額由本輪獎金遞補），已核銷 <strong>{claimed_q} 支</strong>'
         f'</div>',
         unsafe_allow_html=True,
     )
 
     if r_status == "upcoming":
         st.info(
-            f"📅 **{r_name}** 將於 **{r_start}** 正式開賽！開賽後系統將自動帶入上一輪淨積分達 50 分以上玩家之 **10% 保留分** 與 **未發完順延手機名額**，並重新計算本輪前 10 位達標 50 分抵用券名單。"
+            f"📅 **{r_name}** 將於 **{r_start}** 正式開賽！單場結束計分牌 **{thr_txt}** 即可得分；手機名額固定 **{eff_q} 支**（**{phone_rule_txt}**，同分依當輪高階場次比序）。上一輪扣完 100 分後淨積分**超過 50 分**玩家將自動帶入 **10% 保留分**，並重新計算本輪前 10 位達標 50 分抵用券名單。"
         )
         ladder = ROUND_PRIZE_LADDERS.get(sel_rid, ROUND_PRIZE_LADDERS[1])
         start_rk = base_q + 1
         prev_rows = []
         for idx_p in range(1, 11):
             if idx_p <= base_q:
-                p_txt = f"📱 先達 100 分領手機（名額 {base_q} 支，未領完由名次遞補獎金）"
+                p_txt = (
+                    f"📱 先達 100 分領手機（上限 {base_q} 支，未領滿由當輪獎金遞補）"
+                    if award_mode == "first_to_100"
+                    else f"📱 超過 100 分且最後一天排名前 {base_q} 名領手機（未達標空缺由當輪獎金遞補）"
+                )
             else:
                 l_idx = idx_p - base_q - 1
                 amt = ladder[l_idx] if l_idx < len(ladder) else ladder[-1]
