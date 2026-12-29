@@ -491,7 +491,7 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
 
 
 # ==============================================================================
-# 5. 領機登記表與輪次結算
+# 5. 領機登記表、輪次結算與季末總積分王
 # ==============================================================================
 def load_phone_claims(folder: Path) -> pd.DataFrame:
     path = folder / "phone_claims.csv"
@@ -538,6 +538,49 @@ def settle_round_end(
             else 0.0
         )
     return deductions, carryovers
+
+
+def compute_season_champion(xlsx_path: Path, season_totals: Dict[str, float], name_map: Dict[str, str]) -> Optional[dict]:
+    """依全季原始總積分排序，同分時比高階場次（21500 -> 11000 -> 6600 -> 3400 -> 1200）"""
+    if not season_totals:
+        return None
+
+    tier_counts: Dict[str, Dict[int, int]] = {
+        pid: {21500: 0, 11000: 0, 6600: 0, 3400: 0, 1200: 0}
+        for pid in season_totals
+    }
+    if xlsx_path.exists():
+        try:
+            df3 = pd.read_excel(xlsx_path, sheet_name="3_全期單場去重明細", header=2)
+            for _, r in df3.iterrows():
+                pid = str(r.get("系統歸戶編號", "") or "").strip()
+                if pid not in tier_counts:
+                    continue
+                ev = str(r.get("賽事名稱", "") or "").strip()
+                t = detect_tier(ev, r.get("參賽級別"))
+                tier_counts[pid][t] = tier_counts[pid].get(t, 0) + 1
+        except Exception:
+            pass
+
+    ranked = sorted(
+        season_totals.items(),
+        key=lambda item: (
+            item[1],
+            tier_counts[item[0]].get(21500, 0),
+            tier_counts[item[0]].get(11000, 0),
+            tier_counts[item[0]].get(6600, 0),
+            tier_counts[item[0]].get(3400, 0),
+            tier_counts[item[0]].get(1200, 0),
+        ),
+        reverse=True,
+    )
+    top_pid, top_pts = ranked[0]
+    return {
+        "player_id": top_pid,
+        "player_name": name_map.get(top_pid, top_pid),
+        "season_raw_score": round(float(top_pts), 2),
+        "tier_counts": tier_counts[top_pid],
+    }
 
 
 def sync_xlsx_milestones(xlsx_path: Path, board_df: pd.DataFrame):
@@ -620,6 +663,8 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
 
     latest_date = cutoff_date or (df_daily["營業日"].max() if not df_daily.empty else "")
     prev_carryover: Dict[str, float] = {}
+    season_raw_totals: Dict[str, float] = {}
+    all_name_map: Dict[str, str] = {}
     latest_board = pd.DataFrame()
     winners_payload = []
 
@@ -633,6 +678,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
         is_round_end = bool(latest_date and latest_date >= e_date)
         players = sorted(set(r_df["系統歸戶編號"].dropna().astype(str)) | set(prev_carryover.keys()))
         name_map = r_df.groupby("系統歸戶編號")["會員姓名"].last().to_dict() if not r_df.empty else {}
+        all_name_map.update(name_map)
 
         cum_scores = {p: float(prev_carryover.get(p, 0.0)) for p in players}
         base_scores = {p: 0.0 for p in players}
@@ -648,6 +694,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                 total_add = pts + mb
                 base_scores[p] = round(base_scores[p] + total_add, 2)
                 cum_scores[p] = round(cum_scores[p] + total_add, 2)
+                season_raw_totals[p] = round(season_raw_totals.get(p, 0.0) + total_add, 2)
                 if not reach_50[p] and cum_scores[p] >= 50:
                     reach_50[p] = d
                 if not reach_100[p] and cum_scores[p] >= 100:
@@ -668,7 +715,7 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
                 "本輪實得積分": base_scores[p],
                 "本輪核銷扣分": ded,
                 "本輪目前淨積分": net,
-                "全季原始總積分": raw_round,
+                "全季原始總積分": season_raw_totals.get(p, raw_round),
                 "達標50分日期": reach_50[p],
                 "達標100分日期": reach_100[p],
             })
@@ -720,6 +767,12 @@ def run_scoring(folder: Path, cutoff_date: Optional[str] = None):
         latest_board.to_csv(board_path, index=False, encoding="utf-8-sig")
         sync_xlsx_milestones(xlsx_path, latest_board)
         print(f"已更新排行榜：{board_path}")
+
+    champion = compute_season_champion(xlsx_path, season_raw_totals, all_name_map)
+    if champion:
+        with open(folder / "season_champion.json", "w", encoding="utf-8") as f:
+            json.dump(champion, f, ensure_ascii=False, indent=2)
+        print(f"已更新 season_champion.json：{champion['player_name']}（{champion['season_raw_score']} 分）")
 
     with open(folder / "winners.json", "w", encoding="utf-8") as f:
         json.dump(winners_payload, f, ensure_ascii=False, indent=2)
