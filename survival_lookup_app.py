@@ -748,8 +748,8 @@ else:
     r_name = r_info["name"] if r_info else ("首輪" if sel_rid == 1 else ("次輪" if sel_rid == 2 else "三輪"))
     r_start = r_info["start_date"] if r_info else ("2026-12-10" if sel_rid == 1 else ("2027-01-19" if sel_rid == 2 else "2027-02-28"))
     r_end = r_info["end_date"] if r_info else ("2027-01-18" if sel_rid == 1 else ("2027-02-27" if sel_rid == 2 else "2027-04-08"))
-    r_mult = float(r_info["multiplier"]) if r_info else (1.33 if sel_rid in (1, 3) else 1.00)
-    strict_gt = bool(r_info.get("strict_gt_start", sel_rid in (2, 3))) if r_info else (sel_rid in (2, 3))
+    r_mult = float(r_info["multiplier"]) if r_info else (1.33 if sel_rid in (1, 3) else 1.10)
+    strict_gt = bool(r_info.get("strict_gt_start", sel_rid == 3)) if r_info else (sel_rid == 3)
     award_mode = str(r_info.get("award_mode", "first_to_100" if sel_rid == 1 else "top_n_gt_100_end")) if r_info else ("first_to_100" if sel_rid == 1 else "top_n_gt_100_end")
     base_q = int(r_info["base_phone_quota"]) if r_info else (2 if sel_rid == 1 else (3 if sel_rid == 2 else 4))
     eff_q = int(r_info.get("effective_phone_quota", base_q)) if r_info else base_q
