@@ -350,15 +350,20 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
     h3 = [str(ws3.cell(3, c).value or "").strip() for c in range(1, ws3.max_column + 1)]
     idx3 = {name: i + 1 for i, name in enumerate(h3)}
 
-    chip_map: Dict[Tuple[str, str, str], Optional[float]] = {}
+    chip_map_4: Dict[Tuple[str, str, str, str], Optional[float]] = {}
+    chip_map_3: Dict[Tuple[str, str, str], Optional[float]] = {}
     for _, r in chips_df.iterrows():
         biz = to_biz_date(r.get("所屬營業日", ""))
         ev = str(r.get("賽事名稱", "")).strip()
+        mid = normalize_id(r.get("會員編號", ""))
         pname = str(r.get("會員姓名", "")).strip()
         if not biz or not ev or not pname:
             continue
         val = pd.to_numeric(r.get("實際結束計分牌"), errors="coerce")
-        chip_map[(biz, ev, pname)] = None if pd.isna(val) else float(val)
+        parsed_val = None if pd.isna(val) else float(val)
+        if mid:
+            chip_map_4[(biz, ev, mid, pname)] = parsed_val
+        chip_map_3[(biz, ev, pname)] = parsed_val
 
     rec_fee_map = load_records_fee_map(folder)
     daily_agg: Dict[Tuple[str, str], dict] = {}
@@ -380,9 +385,14 @@ def recalculate_workbook_from_chips(xlsx_path: Path, folder: Path, chips_df: pd.
         start_chips, tier_base_pt, _, _ = get_tier_rule(tier)
         thr = int(round(start_chips * mult))
 
+        key4 = (biz, ev, mid, pname)
         key3 = (biz, ev, pname)
-        if key3 in chip_map and chip_map[key3] is not None:
-            chips = chip_map[key3]
+        if mid and key4 in chip_map_4 and chip_map_4[key4] is not None:
+            chips = chip_map_4[key4]
+            if "實際結束計分牌" in idx3:
+                ws3.cell(r, idx3["實際結束計分牌"], chips)
+        elif key3 in chip_map_3 and chip_map_3[key3] is not None:
+            chips = chip_map_3[key3]
             if "實際結束計分牌" in idx3:
                 ws3.cell(r, idx3["實際結束計分牌"], chips)
         else:
